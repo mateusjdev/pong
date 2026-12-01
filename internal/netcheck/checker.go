@@ -1,0 +1,160 @@
+package netcheck
+
+import (
+	"context"
+	"sync"
+	"time"
+
+	"mateusjdev/pong/internal/config"
+)
+
+// HostStatus represents the high-level availability and usage state of a computer.
+type HostStatus string
+
+const (
+	StatusUnknown      HostStatus = "Unknown"
+	StatusChecking     HostStatus = "Checking"
+	StatusOffline      HostStatus = "Offline"
+	StatusFree         HostStatus = "Free"
+	StatusUsing        HostStatus = "Using"
+	StatusIdle         HostStatus = "Idle"
+	StatusDisconnected HostStatus = "Disconnected"
+	StatusError        HostStatus = "Error"
+)
+
+// HostState holds the latest check results for a configured host.
+type HostState struct {
+	Host           config.HostEntry
+	Status         HostStatus
+	Ping           PingResult
+	Sessions       []UserSession
+	PrimarySession *UserSession
+	QueryError     string
+	CredUsed       string
+	LastChecked    time.Time
+}
+
+// CheckHost pings the host and, if awake, queries logged-in user sessions.
+func CheckHost(ctx context.Context, cfg config.Config, host config.HostEntry) HostState {
+	fqdn := host.FQDN()
+	pingRes := PingHost(ctx, fqdn)
+
+	state := HostState{
+		Host:        host,
+		Ping:        pingRes,
+		LastChecked: time.Now(),
+	}
+
+	if !pingRes.Alive {
+		state.Status = StatusOffline
+		return state
+	}
+
+	explicitTarget := cfg.ExplicitCredTarget(host)
+	cred, credErr := ResolveCredential(explicitTarget, host.Domain)
+	if credErr != nil {
+		state.QueryError = credErr.Error()
+		state.Status = StatusError
+		return state
+	}
+	if cred != nil {
+		state.CredUsed = cred.Target
+	}
+
+	sessions, qErr := QueryUser(ctx, fqdn, cred)
+	if qErr != nil {
+		state.QueryError = qErr.Error()
+	}
+	state.Sessions = sessions
+	state.Status, state.PrimarySession = DetermineStatus(pingRes, sessions, qErr, cfg.Settings.IdleThresholdMin)
+	return state
+}
+
+// CheckAll checks all hosts concurrently with a bounded worker pool.
+func CheckAll(ctx context.Context, cfg config.Config) []HostState {
+	hosts := cfg.Hosts
+	results := make([]HostState, len(hosts))
+	if len(hosts) == 0 {
+		return results
+	}
+
+	const maxWorkers = 12
+	workers := maxWorkers
+	if len(hosts) < workers {
+		workers = len(hosts)
+	}
+
+	jobs := make(chan int, len(hosts))
+	var wg sync.WaitGroup
+
+	for w := 0; w < workers; w++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for idx := range jobs {
+				results[idx] = CheckHost(ctx, cfg, hosts[idx])
+			}
+		}()
+	}
+
+	for i := range hosts {
+		jobs <- i
+	}
+	close(jobs)
+	wg.Wait()
+
+	return results
+}
+
+// DetermineStatus classifies the host status and selects the most relevant session.
+func DetermineStatus(ping PingResult, sessions []UserSession, qErr error, idleThresholdMin int) (HostStatus, *UserSession) {
+	if !ping.Alive {
+		return StatusOffline, nil
+	}
+	if qErr != nil {
+		return StatusError, nil
+	}
+	if len(sessions) == 0 {
+		return StatusFree, nil
+	}
+
+	threshold := time.Duration(idleThresholdMin) * time.Minute
+	if threshold <= 0 {
+		threshold = 5 * time.Minute
+	}
+
+	var bestUsing *UserSession
+	var bestIdle *UserSession
+	var bestDisc *UserSession
+
+	for i := range sessions {
+		s := &sessions[i]
+		if s.IsActive {
+			if s.IdleDuration < threshold {
+				if bestUsing == nil || s.IdleDuration < bestUsing.IdleDuration {
+					bestUsing = s
+				}
+			} else {
+				if bestIdle == nil || s.IdleDuration < bestIdle.IdleDuration {
+					bestIdle = s
+				}
+			}
+		} else if s.IsDisc {
+			if bestDisc == nil || s.IdleDuration < bestDisc.IdleDuration {
+				bestDisc = s
+			}
+		}
+	}
+
+	if bestUsing != nil {
+		return StatusUsing, bestUsing
+	}
+	if bestIdle != nil {
+		return StatusIdle, bestIdle
+	}
+	if bestDisc != nil {
+		return StatusDisconnected, bestDisc
+	}
+
+	return StatusUsing, &sessions[0]
+}

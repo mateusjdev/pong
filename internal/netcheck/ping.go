@@ -1,0 +1,70 @@
+package netcheck
+
+import (
+	"context"
+	"os/exec"
+	"regexp"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// PingResult holds the outcome of a ping check.
+type PingResult struct {
+	Alive   bool
+	IP      string
+	Latency time.Duration
+	Error   string
+}
+
+var (
+	ipBracketRe = regexp.MustCompile(`\[([0-9a-fA-F.:]+)\]`)
+	ipReplyRe   = regexp.MustCompile(`(?i)(?:from|de)\s+([0-9a-fA-F.:]+)[:\s]`)
+	timeRe      = regexp.MustCompile(`(?i)(?:time|tempo)\s*([=<])\s*(\d+)\s*ms`)
+	ttlRe       = regexp.MustCompile(`(?i)ttl=\d+`)
+)
+
+// PingHost runs a single-packet ping against target using Windows ping.exe.
+func PingHost(ctx context.Context, target string) PingResult {
+	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+
+	cmd := exec.CommandContext(ctx, "ping", "-n", "1", "-w", "1500", target)
+	outBytes, err := cmd.CombinedOutput()
+	out := string(outBytes)
+
+	res := ParsePingOutput(out)
+	if err != nil && !res.Alive {
+		if res.Error == "" {
+			res.Error = strings.TrimSpace(err.Error())
+		}
+	}
+	return res
+}
+
+// ParsePingOutput extracts alive status, IP address, and latency from ping.exe output.
+func ParsePingOutput(out string) PingResult {
+	var res PingResult
+
+	if m := ipBracketRe.FindStringSubmatch(out); len(m) > 1 {
+		res.IP = m[1]
+	} else if m := ipReplyRe.FindStringSubmatch(out); len(m) > 1 {
+		res.IP = m[1]
+	}
+
+	if ttlRe.MatchString(out) {
+		res.Alive = true
+		if m := timeRe.FindStringSubmatch(out); len(m) > 2 {
+			ms, err := strconv.Atoi(m[2])
+			if err == nil {
+				if m[1] == "<" && ms <= 1 {
+					res.Latency = time.Millisecond
+				} else {
+					res.Latency = time.Duration(ms) * time.Millisecond
+				}
+			}
+		}
+	}
+
+	return res
+}

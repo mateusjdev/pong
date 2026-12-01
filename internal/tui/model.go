@@ -1,0 +1,854 @@
+package tui
+
+import (
+	"context"
+	"fmt"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/charmbracelet/bubbles/spinner"
+	"github.com/charmbracelet/bubbles/textinput"
+	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
+
+	"mateusjdev/pong/internal/config"
+	"mateusjdev/pong/internal/netcheck"
+)
+
+type viewMode int
+
+const (
+	modeList viewMode = iota
+	modeFilter
+	modeAddEdit
+	modeDelete
+	modeSettings
+	modeImport
+	modeHelp
+)
+
+type allCheckedMsg struct {
+	results []netcheck.HostState
+}
+
+type hostCheckedMsg struct {
+	result netcheck.HostState
+}
+
+type tickMsg time.Time
+
+type clearToastMsg struct{}
+
+// Model is the root Bubbletea model for the network computer manager.
+type Model struct {
+	cfgPath string
+	cfg     config.Config
+
+	states map[string]netcheck.HostState
+
+	mode         viewMode
+	cursor       int
+	scrollOffset int
+	domainFilter int // 0 = All, 1 = Domain[0], 2 = Domain[1]
+	filterInput  textinput.Model
+
+	// Add/Edit modal state
+	editIndex     int // -1 for add, >=0 for edit
+	hostInput     textinput.Model
+	noteInput     textinput.Model
+	domainChoice  int // 0 = Domain[0], 1 = Domain[1], 2 = None/FQDN
+	addEditFocus  int // 0 = hostname, 1 = domain, 2 = note
+	modalError    string
+
+	// Settings modal state
+	dom1Input       textinput.Model
+	dom1CredInput   textinput.Model
+	dom2Input       textinput.Model
+	dom2CredInput   textinput.Model
+	refreshInput    textinput.Model
+	idleInput       textinput.Model
+	autoRefreshEdit bool
+	settingsFocus   int // 0..6
+
+	// Bulk import modal state
+	importPathInput textinput.Model
+	importDomain    int // 0 = Domain[0], 1 = Domain[1]
+	importFocus     int // 0 = path, 1 = domain
+
+	checkingAll bool
+	lastRefresh time.Time
+	spinner     spinner.Model
+
+	toastMsg   string
+	toastIsErr bool
+
+	width  int
+	height int
+}
+
+// NewModel creates an initialized Bubbletea model.
+func NewModel(cfgPath string, cfg config.Config) Model {
+	sp := spinner.New()
+	sp.Spinner = spinner.Dot
+	sp.Style = lipgloss.NewStyle().Foreground(colorSecondary)
+
+	fi := textinput.New()
+	fi.Placeholder = "filter by hostname, user, status, note..."
+	fi.CharLimit = 64
+
+	hi := textinput.New()
+	hi.Placeholder = "e.g. PC-FIN-01"
+	hi.CharLimit = 128
+
+	ni := textinput.New()
+	ni.Placeholder = "optional note (e.g. Reception)"
+	ni.CharLimit = 64
+
+	d1 := textinput.New()
+	d1.Placeholder = "domain1.local"
+	d1.CharLimit = 128
+
+	dc1 := textinput.New()
+	dc1.Placeholder = "optional cmdkey target (blank = current user / auto)"
+	dc1.CharLimit = 128
+
+	d2 := textinput.New()
+	d2.Placeholder = "domain2.local"
+	d2.CharLimit = 128
+
+	dc2 := textinput.New()
+	dc2.Placeholder = "optional cmdkey target (blank = current user / auto)"
+	dc2.CharLimit = 128
+
+	ri := textinput.New()
+	ri.Placeholder = "30"
+	ri.CharLimit = 5
+
+	ii := textinput.New()
+	ii.Placeholder = "5"
+	ii.CharLimit = 5
+
+	imp := textinput.New()
+	imp.Placeholder = `C:\path\to\hosts.csv`
+	imp.CharLimit = 260
+
+	states := make(map[string]netcheck.HostState, len(cfg.Hosts))
+	for _, h := range cfg.Hosts {
+		states[hostKey(h)] = netcheck.HostState{
+			Host:   h,
+			Status: netcheck.StatusUnknown,
+		}
+	}
+
+	return Model{
+		cfgPath:         cfgPath,
+		cfg:             cfg,
+		states:          states,
+		mode:            modeList,
+		filterInput:     fi,
+		hostInput:       hi,
+		noteInput:       ni,
+		dom1Input:       d1,
+		dom1CredInput:   dc1,
+		dom2Input:       d2,
+		dom2CredInput:   dc2,
+		refreshInput:    ri,
+		idleInput:       ii,
+		importPathInput: imp,
+		spinner:         sp,
+		width:           100,
+		height:          30,
+	}
+}
+
+func hostKey(h config.HostEntry) string {
+	return strings.ToLower(h.FQDN())
+}
+
+// Init starts the initial host checks, spinner, and auto-refresh ticker.
+func (m Model) Init() tea.Cmd {
+	cmds := []tea.Cmd{m.spinner.Tick}
+	if len(m.cfg.Hosts) > 0 {
+		m.checkingAll = true
+		cmds = append(cmds, checkAllCmd(m.cfg))
+	}
+	if m.cfg.Settings.AutoRefresh {
+		cmds = append(cmds, scheduleTick(m.cfg.Settings.RefreshIntervalSec))
+	}
+	return tea.Batch(cmds...)
+}
+
+func scheduleTick(seconds int) tea.Cmd {
+	if seconds <= 0 {
+		seconds = 30
+	}
+	return tea.Tick(time.Duration(seconds)*time.Second, func(t time.Time) tea.Msg {
+		return tickMsg(t)
+	})
+}
+
+func checkAllCmd(cfg config.Config) tea.Cmd {
+	copied := cfg
+	copied.Hosts = make([]config.HostEntry, len(cfg.Hosts))
+	copy(copied.Hosts, cfg.Hosts)
+	return func() tea.Msg {
+		results := netcheck.CheckAll(context.Background(), copied)
+		return allCheckedMsg{results: results}
+	}
+}
+
+func checkHostCmd(cfg config.Config, host config.HostEntry) tea.Cmd {
+	copied := cfg
+	return func() tea.Msg {
+		res := netcheck.CheckHost(context.Background(), copied, host)
+		return hostCheckedMsg{result: res}
+	}
+}
+
+func clearToastAfter(d time.Duration) tea.Cmd {
+	return tea.Tick(d, func(time.Time) tea.Msg {
+		return clearToastMsg{}
+	})
+}
+
+// Update handles messages and user input.
+func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	switch msg := msg.(type) {
+	case tea.WindowSizeMsg:
+		m.width = msg.Width
+		m.height = msg.Height
+		return m, nil
+
+	case spinner.TickMsg:
+		var cmd tea.Cmd
+		m.spinner, cmd = m.spinner.Update(msg)
+		return m, cmd
+
+	case clearToastMsg:
+		m.toastMsg = ""
+		m.toastIsErr = false
+		return m, nil
+
+	case tickMsg:
+		var cmds []tea.Cmd
+		if m.cfg.Settings.AutoRefresh {
+			cmds = append(cmds, scheduleTick(m.cfg.Settings.RefreshIntervalSec))
+			if !m.checkingAll && len(m.cfg.Hosts) > 0 {
+				m.checkingAll = true
+				cmds = append(cmds, checkAllCmd(m.cfg))
+			}
+		}
+		return m, tea.Batch(cmds...)
+
+	case allCheckedMsg:
+		m.checkingAll = false
+		m.lastRefresh = time.Now()
+		for _, res := range msg.results {
+			m.states[hostKey(res.Host)] = res
+		}
+		return m, nil
+
+	case hostCheckedMsg:
+		m.states[hostKey(msg.result.Host)] = msg.result
+		return m, nil
+
+	case tea.KeyMsg:
+		if msg.String() == "ctrl+c" {
+			return m, tea.Quit
+		}
+		switch m.mode {
+		case modeList:
+			return m.updateListMode(msg)
+		case modeFilter:
+			return m.updateFilterMode(msg)
+		case modeAddEdit:
+			return m.updateAddEditMode(msg)
+		case modeDelete:
+			return m.updateDeleteMode(msg)
+		case modeSettings:
+			return m.updateSettingsMode(msg)
+		case modeImport:
+			return m.updateImportMode(msg)
+		case modeHelp:
+			if msg.String() == "esc" || msg.String() == "?" || msg.String() == "enter" || msg.String() == "q" {
+				m.mode = modeList
+			}
+			return m, nil
+		}
+	}
+
+	return m, nil
+}
+
+func (m Model) updateListMode(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	filtered := m.filteredHosts()
+	switch msg.String() {
+	case "q":
+		return m, tea.Quit
+	case "?":
+		m.mode = modeHelp
+		return m, nil
+	case "up", "k":
+		if m.cursor > 0 {
+			m.cursor--
+			m.ensureCursorVisible(len(filtered))
+		}
+		return m, nil
+	case "down", "j":
+		if m.cursor < len(filtered)-1 {
+			m.cursor++
+			m.ensureCursorVisible(len(filtered))
+		}
+		return m, nil
+	case " ":
+		m.domainFilter = (m.domainFilter + 1) % 3
+		m.cursor = 0
+		m.scrollOffset = 0
+		return m, nil
+	case "/":
+		m.mode = modeFilter
+		m.filterInput.Focus()
+		return m, textinput.Blink
+	case "x":
+		m.filterInput.SetValue("")
+		m.domainFilter = 0
+		m.cursor = 0
+		m.scrollOffset = 0
+		return m, nil
+	case "p":
+		m.cfg.Settings.AutoRefresh = !m.cfg.Settings.AutoRefresh
+		_ = config.Save(m.cfgPath, m.cfg)
+		if m.cfg.Settings.AutoRefresh {
+			return m, tea.Batch(
+				m.setToast("Auto-refresh resumed", false),
+				scheduleTick(m.cfg.Settings.RefreshIntervalSec),
+			)
+		}
+		return m, m.setToast("Auto-refresh paused", false)
+
+	case "R":
+		if len(m.cfg.Hosts) == 0 || m.checkingAll {
+			return m, nil
+		}
+		m.checkingAll = true
+		return m, checkAllCmd(m.cfg)
+
+	case "r":
+		idx, ok := m.selectedConfigIndex(filtered)
+		if !ok {
+			return m, nil
+		}
+		h := m.cfg.Hosts[idx]
+		st := m.states[hostKey(h)]
+		st.Host = h
+		st.Status = netcheck.StatusChecking
+		m.states[hostKey(h)] = st
+		return m, checkHostCmd(m.cfg, h)
+
+	case "a":
+		m.openAddModal()
+		return m, textinput.Blink
+
+	case "e":
+		idx, ok := m.selectedConfigIndex(filtered)
+		if !ok {
+			return m, nil
+		}
+		m.openEditModal(idx)
+		return m, textinput.Blink
+
+	case "d", "delete":
+		if _, ok := m.selectedConfigIndex(filtered); !ok {
+			return m, nil
+		}
+		m.mode = modeDelete
+		return m, nil
+
+	case "s":
+		m.openSettingsModal()
+		return m, textinput.Blink
+
+	case "i":
+		m.openImportModal()
+		return m, textinput.Blink
+
+	case "m":
+		idx, ok := m.selectedConfigIndex(filtered)
+		if !ok {
+			return m, nil
+		}
+		fqdn := m.cfg.Hosts[idx].FQDN()
+		if err := launchRDP(fqdn); err != nil {
+			return m, m.setToast("RDP failed: "+err.Error(), true)
+		}
+		return m, m.setToast("Launched RDP to "+fqdn, false)
+
+	case "c":
+		idx, ok := m.selectedConfigIndex(filtered)
+		if !ok {
+			return m, nil
+		}
+		fqdn := m.cfg.Hosts[idx].FQDN()
+		if err := copyText(fqdn); err != nil {
+			return m, m.setToast("Copy failed: "+err.Error(), true)
+		}
+		return m, m.setToast("Copied "+fqdn, false)
+
+	case "y":
+		idx, ok := m.selectedConfigIndex(filtered)
+		if !ok {
+			return m, nil
+		}
+		st := m.states[hostKey(m.cfg.Hosts[idx])]
+		if st.Ping.IP == "" {
+			return m, m.setToast("No IP resolved yet", true)
+		}
+		if err := copyText(st.Ping.IP); err != nil {
+			return m, m.setToast("Copy failed: "+err.Error(), true)
+		}
+		return m, m.setToast("Copied IP "+st.Ping.IP, false)
+
+	case "u":
+		idx, ok := m.selectedConfigIndex(filtered)
+		if !ok {
+			return m, nil
+		}
+		st := m.states[hostKey(m.cfg.Hosts[idx])]
+		if st.PrimarySession == nil || st.PrimarySession.Username == "" {
+			return m, m.setToast("No active user on host", true)
+		}
+		if err := copyText(st.PrimarySession.Username); err != nil {
+			return m, m.setToast("Copy failed: "+err.Error(), true)
+		}
+		return m, m.setToast("Copied user "+st.PrimarySession.Username, false)
+	}
+
+	return m, nil
+}
+
+func (m Model) updateFilterMode(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	switch msg.String() {
+	case "esc":
+		m.filterInput.SetValue("")
+		m.filterInput.Blur()
+		m.mode = modeList
+		m.cursor = 0
+		m.scrollOffset = 0
+		return m, nil
+	case "enter":
+		m.filterInput.Blur()
+		m.mode = modeList
+		m.cursor = 0
+		m.scrollOffset = 0
+		return m, nil
+	}
+	var cmd tea.Cmd
+	m.filterInput, cmd = m.filterInput.Update(msg)
+	m.cursor = 0
+	m.scrollOffset = 0
+	return m, cmd
+}
+
+func (m *Model) openAddModal() {
+	m.mode = modeAddEdit
+	m.editIndex = -1
+	m.modalError = ""
+	m.hostInput.SetValue("")
+	m.noteInput.SetValue("")
+	m.domainChoice = 0
+	if m.domainFilter == 2 {
+		m.domainChoice = 1
+	}
+	m.addEditFocus = 0
+	m.hostInput.Focus()
+	m.noteInput.Blur()
+}
+
+func (m *Model) openEditModal(idx int) {
+	h := m.cfg.Hosts[idx]
+	m.mode = modeAddEdit
+	m.editIndex = idx
+	m.modalError = ""
+	m.hostInput.SetValue(h.Hostname)
+	m.noteInput.SetValue(h.Note)
+	switch {
+	case strings.EqualFold(h.Domain, m.cfg.Domains[0]):
+		m.domainChoice = 0
+	case strings.EqualFold(h.Domain, m.cfg.Domains[1]):
+		m.domainChoice = 1
+	default:
+		m.domainChoice = 2
+	}
+	m.addEditFocus = 0
+	m.hostInput.Focus()
+	m.noteInput.Blur()
+}
+
+func (m Model) updateAddEditMode(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	switch msg.String() {
+	case "esc":
+		m.mode = modeList
+		return m, nil
+	case "tab", "shift+tab":
+		if msg.String() == "shift+tab" {
+			m.addEditFocus = (m.addEditFocus + 2) % 3
+		} else {
+			m.addEditFocus = (m.addEditFocus + 1) % 3
+		}
+		m.syncAddEditFocus()
+		return m, nil
+	case "left", "right", " ":
+		if m.addEditFocus == 1 {
+			if msg.String() == "left" {
+				m.domainChoice = (m.domainChoice + 2) % 3
+			} else {
+				m.domainChoice = (m.domainChoice + 1) % 3
+			}
+			return m, nil
+		}
+	case "enter":
+		hostname := strings.TrimSpace(m.hostInput.Value())
+		if hostname == "" {
+			m.modalError = "Hostname is required"
+			return m, nil
+		}
+		domain := ""
+		if m.domainChoice == 0 {
+			domain = m.cfg.Domains[0]
+		} else if m.domainChoice == 1 {
+			domain = m.cfg.Domains[1]
+		}
+		entry := config.HostEntry{
+			Hostname: hostname,
+			Domain:   domain,
+			Note:     strings.TrimSpace(m.noteInput.Value()),
+		}
+
+		// Prevent duplicates
+		newKey := hostKey(entry)
+		for i, existing := range m.cfg.Hosts {
+			if i != m.editIndex && hostKey(existing) == newKey {
+				m.modalError = "Host already exists: " + entry.FQDN()
+				return m, nil
+			}
+		}
+
+		if m.editIndex >= 0 {
+			oldKey := hostKey(m.cfg.Hosts[m.editIndex])
+			if oldKey != newKey {
+				delete(m.states, oldKey)
+			}
+			m.cfg.Hosts[m.editIndex] = entry
+		} else {
+			m.cfg.Hosts = append(m.cfg.Hosts, entry)
+		}
+
+		if err := config.Save(m.cfgPath, m.cfg); err != nil {
+			m.modalError = "Save failed: " + err.Error()
+			return m, nil
+		}
+
+		m.states[newKey] = netcheck.HostState{
+			Host:   entry,
+			Status: netcheck.StatusChecking,
+		}
+		m.mode = modeList
+		return m, checkHostCmd(m.cfg, entry)
+	}
+
+	var cmd tea.Cmd
+	if m.addEditFocus == 0 {
+		m.hostInput, cmd = m.hostInput.Update(msg)
+	} else if m.addEditFocus == 2 {
+		m.noteInput, cmd = m.noteInput.Update(msg)
+	}
+	return m, cmd
+}
+
+func (m *Model) syncAddEditFocus() {
+	m.hostInput.Blur()
+	m.noteInput.Blur()
+	if m.addEditFocus == 0 {
+		m.hostInput.Focus()
+	} else if m.addEditFocus == 2 {
+		m.noteInput.Focus()
+	}
+}
+
+func (m Model) updateDeleteMode(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	switch msg.String() {
+	case "esc", "n":
+		m.mode = modeList
+		return m, nil
+	case "y", "enter":
+		filtered := m.filteredHosts()
+		idx, ok := m.selectedConfigIndex(filtered)
+		if ok {
+			removed := m.cfg.Hosts[idx]
+			delete(m.states, hostKey(removed))
+			m.cfg.Hosts = append(m.cfg.Hosts[:idx], m.cfg.Hosts[idx+1:]...)
+			_ = config.Save(m.cfgPath, m.cfg)
+			if m.cursor >= len(m.filteredHosts()) && m.cursor > 0 {
+				m.cursor--
+			}
+			m.mode = modeList
+			return m, m.setToast("Deleted "+removed.FQDN(), false)
+		}
+		m.mode = modeList
+		return m, nil
+	}
+	return m, nil
+}
+
+func (m *Model) openSettingsModal() {
+	m.mode = modeSettings
+	m.modalError = ""
+	m.dom1Input.SetValue(m.cfg.Domains[0])
+	m.dom1CredInput.SetValue(m.cfg.DomainCreds[0])
+	m.dom2Input.SetValue(m.cfg.Domains[1])
+	m.dom2CredInput.SetValue(m.cfg.DomainCreds[1])
+	m.refreshInput.SetValue(strconv.Itoa(m.cfg.Settings.RefreshIntervalSec))
+	m.idleInput.SetValue(strconv.Itoa(m.cfg.Settings.IdleThresholdMin))
+	m.autoRefreshEdit = m.cfg.Settings.AutoRefresh
+	m.settingsFocus = 0
+	m.syncSettingsFocus()
+}
+
+func (m Model) updateSettingsMode(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	switch msg.String() {
+	case "esc":
+		m.mode = modeList
+		return m, nil
+	case "tab", "shift+tab":
+		if msg.String() == "shift+tab" {
+			m.settingsFocus = (m.settingsFocus + 6) % 7
+		} else {
+			m.settingsFocus = (m.settingsFocus + 1) % 7
+		}
+		m.syncSettingsFocus()
+		return m, nil
+	case " ", "left", "right":
+		if m.settingsFocus == 6 {
+			m.autoRefreshEdit = !m.autoRefreshEdit
+			return m, nil
+		}
+	case "enter":
+		d1 := strings.TrimSpace(m.dom1Input.Value())
+		dc1 := strings.TrimSpace(m.dom1CredInput.Value())
+		d2 := strings.TrimSpace(m.dom2Input.Value())
+		dc2 := strings.TrimSpace(m.dom2CredInput.Value())
+		refSec, err1 := strconv.Atoi(strings.TrimSpace(m.refreshInput.Value()))
+		idleMin, err2 := strconv.Atoi(strings.TrimSpace(m.idleInput.Value()))
+		if err1 != nil || refSec < 5 {
+			m.modalError = "Refresh interval must be >= 5 seconds"
+			return m, nil
+		}
+		if err2 != nil || idleMin < 1 {
+			m.modalError = "Idle threshold must be >= 1 minute"
+			return m, nil
+		}
+
+		m.cfg.Domains[0] = d1
+		m.cfg.DomainCreds[0] = dc1
+		m.cfg.Domains[1] = d2
+		m.cfg.DomainCreds[1] = dc2
+		m.cfg.Settings.RefreshIntervalSec = refSec
+		m.cfg.Settings.IdleThresholdMin = idleMin
+		m.cfg.Settings.AutoRefresh = m.autoRefreshEdit
+
+		if err := config.Save(m.cfgPath, m.cfg); err != nil {
+			m.modalError = "Save failed: " + err.Error()
+			return m, nil
+		}
+		m.mode = modeList
+		return m, m.setToast("Settings saved", false)
+	}
+
+	var cmd tea.Cmd
+	switch m.settingsFocus {
+	case 0:
+		m.dom1Input, cmd = m.dom1Input.Update(msg)
+	case 1:
+		m.dom1CredInput, cmd = m.dom1CredInput.Update(msg)
+	case 2:
+		m.dom2Input, cmd = m.dom2Input.Update(msg)
+	case 3:
+		m.dom2CredInput, cmd = m.dom2CredInput.Update(msg)
+	case 4:
+		m.refreshInput, cmd = m.refreshInput.Update(msg)
+	case 5:
+		m.idleInput, cmd = m.idleInput.Update(msg)
+	}
+	return m, cmd
+}
+
+func (m *Model) syncSettingsFocus() {
+	m.dom1Input.Blur()
+	m.dom1CredInput.Blur()
+	m.dom2Input.Blur()
+	m.dom2CredInput.Blur()
+	m.refreshInput.Blur()
+	m.idleInput.Blur()
+	switch m.settingsFocus {
+	case 0:
+		m.dom1Input.Focus()
+	case 1:
+		m.dom1CredInput.Focus()
+	case 2:
+		m.dom2Input.Focus()
+	case 3:
+		m.dom2CredInput.Focus()
+	case 4:
+		m.refreshInput.Focus()
+	case 5:
+		m.idleInput.Focus()
+	}
+}
+
+func (m *Model) openImportModal() {
+	m.mode = modeImport
+	m.modalError = ""
+	m.importPathInput.SetValue("")
+	m.importDomain = 0
+	m.importFocus = 0
+	m.importPathInput.Focus()
+}
+
+func (m Model) updateImportMode(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	switch msg.String() {
+	case "esc":
+		m.mode = modeList
+		return m, nil
+	case "tab", "shift+tab":
+		m.importFocus = (m.importFocus + 1) % 2
+		if m.importFocus == 0 {
+			m.importPathInput.Focus()
+		} else {
+			m.importPathInput.Blur()
+		}
+		return m, nil
+	case " ", "left", "right":
+		if m.importFocus == 1 {
+			m.importDomain = (m.importDomain + 1) % 2
+			return m, nil
+		}
+	case "enter":
+		path := strings.Trim(strings.TrimSpace(m.importPathInput.Value()), `"`)
+		if path == "" {
+			m.modalError = "File path is required"
+			return m, nil
+		}
+		entries, err := importHostsFromFile(path, m.cfg.Domains[m.importDomain])
+		if err != nil {
+			m.modalError = "Import failed: " + err.Error()
+			return m, nil
+		}
+		existing := make(map[string]bool, len(m.cfg.Hosts))
+		for _, h := range m.cfg.Hosts {
+			existing[hostKey(h)] = true
+		}
+		added := 0
+		for _, e := range entries {
+			k := hostKey(e)
+			if !existing[k] {
+				existing[k] = true
+				m.cfg.Hosts = append(m.cfg.Hosts, e)
+				m.states[k] = netcheck.HostState{Host: e, Status: netcheck.StatusUnknown}
+				added++
+			}
+		}
+		if err := config.Save(m.cfgPath, m.cfg); err != nil {
+			m.modalError = "Save failed: " + err.Error()
+			return m, nil
+		}
+		m.mode = modeList
+		cmds := []tea.Cmd{m.setToast(fmt.Sprintf("Imported %d new host(s)", added), false)}
+		if added > 0 && !m.checkingAll {
+			m.checkingAll = true
+			cmds = append(cmds, checkAllCmd(m.cfg))
+		}
+		return m, tea.Batch(cmds...)
+	}
+
+	var cmd tea.Cmd
+	if m.importFocus == 0 {
+		m.importPathInput, cmd = m.importPathInput.Update(msg)
+	}
+	return m, cmd
+}
+
+func (m *Model) setToast(msg string, isErr bool) tea.Cmd {
+	m.toastMsg = msg
+	m.toastIsErr = isErr
+	return clearToastAfter(4 * time.Second)
+}
+
+type filteredItem struct {
+	configIdx int
+	state     netcheck.HostState
+}
+
+func (m Model) filteredHosts() []filteredItem {
+	query := strings.ToLower(strings.TrimSpace(m.filterInput.Value()))
+	var items []filteredItem
+
+	for i, h := range m.cfg.Hosts {
+		if m.domainFilter == 1 && !strings.EqualFold(h.Domain, m.cfg.Domains[0]) {
+			continue
+		}
+		if m.domainFilter == 2 && !strings.EqualFold(h.Domain, m.cfg.Domains[1]) {
+			continue
+		}
+
+		st, ok := m.states[hostKey(h)]
+		if !ok {
+			st = netcheck.HostState{Host: h, Status: netcheck.StatusUnknown}
+		}
+
+		if query != "" {
+			user := ""
+			if st.PrimarySession != nil {
+				user = st.PrimarySession.Username
+			}
+			haystack := strings.ToLower(h.Hostname + " " + h.Domain + " " + h.Note + " " + string(st.Status) + " " + user + " " + st.Ping.IP)
+			if !strings.Contains(haystack, query) {
+				continue
+			}
+		}
+
+		items = append(items, filteredItem{configIdx: i, state: st})
+	}
+	return items
+}
+
+func (m Model) selectedConfigIndex(filtered []filteredItem) (int, bool) {
+	if len(filtered) == 0 || m.cursor < 0 || m.cursor >= len(filtered) {
+		return -1, false
+	}
+	return filtered[m.cursor].configIdx, true
+}
+
+func (m *Model) ensureCursorVisible(total int) {
+	maxRows := m.tableVisibleRows()
+	if m.cursor < m.scrollOffset {
+		m.scrollOffset = m.cursor
+	} else if m.cursor >= m.scrollOffset+maxRows {
+		m.scrollOffset = m.cursor - maxRows + 1
+	}
+	if m.scrollOffset < 0 {
+		m.scrollOffset = 0
+	}
+	if total <= maxRows {
+		m.scrollOffset = 0
+	}
+}
+
+func (m Model) tableVisibleRows() int {
+	// Reserve lines for header, summary, detail pane, footer
+	avail := m.height - 16
+	if avail < 5 {
+		return 5
+	}
+	return avail
+}

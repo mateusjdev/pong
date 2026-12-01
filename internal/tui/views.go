@@ -1,0 +1,447 @@
+package tui
+
+import (
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/charmbracelet/lipgloss"
+
+	"mateusjdev/pong/internal/netcheck"
+)
+
+// View renders the current Bubbletea screen.
+func (m Model) View() string {
+	switch m.mode {
+	case modeAddEdit:
+		return m.renderCentered(m.viewAddEditModal())
+	case modeDelete:
+		return m.renderCentered(m.viewDeleteModal())
+	case modeSettings:
+		return m.renderCentered(m.viewSettingsModal())
+	case modeImport:
+		return m.renderCentered(m.viewImportModal())
+	case modeHelp:
+		return m.renderCentered(m.viewHelpModal())
+	default:
+		return m.viewMain()
+	}
+}
+
+func (m Model) renderCentered(box string) string {
+	w := m.width
+	h := m.height
+	if w <= 0 {
+		w = 100
+	}
+	if h <= 0 {
+		h = 30
+	}
+	return lipgloss.Place(w, h, lipgloss.Center, lipgloss.Center, box)
+}
+
+func (m Model) viewMain() string {
+	var b strings.Builder
+
+	// Header
+	title := headerStyle.Render(" PONG // AD Network Monitor ")
+	autoStr := "Auto: OFF"
+	if m.cfg.Settings.AutoRefresh {
+		autoStr = fmt.Sprintf("Auto: %ds", m.cfg.Settings.RefreshIntervalSec)
+	}
+	lastStr := "Never checked"
+	if !m.lastRefresh.IsZero() {
+		lastStr = "Updated " + m.lastRefresh.Format("15:04:05")
+	}
+	checkingStr := ""
+	if m.checkingAll {
+		checkingStr = "  " + m.spinner.View() + " Checking..."
+	}
+	b.WriteString(title + subHeaderStyle.Render(fmt.Sprintf("%s  |  %s%s", autoStr, lastStr, checkingStr)))
+	b.WriteString("\n")
+
+	// Summary & Filter bar
+	b.WriteString(m.viewSummaryBar())
+	b.WriteString("\n")
+
+	// Host table
+	filtered := m.filteredHosts()
+	b.WriteString(m.viewTable(filtered))
+	b.WriteString("\n")
+
+	// Detail pane for selected host
+	b.WriteString(m.viewDetailPane(filtered))
+	b.WriteString("\n")
+
+	// Toast / Footer
+	if m.toastMsg != "" {
+		if m.toastIsErr {
+			b.WriteString(errorTextStyle.Render(" ! " + m.toastMsg))
+		} else {
+			b.WriteString(toastStyle.Render(" * " + m.toastMsg))
+		}
+		b.WriteString("\n")
+	}
+
+	b.WriteString(footerStyle.Render(
+		"a:Add  e:Edit  d:Del  r:Ping  R:All  space:Domain  /:Filter  m:RDP  c:CopyFQDN  y:CopyIP  u:CopyUser  i:Import  s:Settings  ?:Help  q:Quit",
+	))
+
+	return b.String()
+}
+
+func (m Model) viewSummaryBar() string {
+	counts := map[netcheck.HostStatus]int{}
+	for _, h := range m.cfg.Hosts {
+		st, ok := m.states[hostKey(h)]
+		if !ok {
+			counts[netcheck.StatusUnknown]++
+			continue
+		}
+		counts[st.Status]++
+	}
+
+	domLabel := "All Domains"
+	if m.domainFilter == 1 {
+		domLabel = m.cfg.Domains[0]
+	} else if m.domainFilter == 2 {
+		domLabel = m.cfg.Domains[1]
+	}
+
+	summary := fmt.Sprintf(
+		"Total:%d  Using:%d  Idle:%d  Free:%d  Disc:%d  Offline:%d  Err:%d   |   Domain: [%s]",
+		len(m.cfg.Hosts),
+		counts[netcheck.StatusUsing],
+		counts[netcheck.StatusIdle],
+		counts[netcheck.StatusFree],
+		counts[netcheck.StatusDisconnected],
+		counts[netcheck.StatusOffline],
+		counts[netcheck.StatusError],
+		domLabel,
+	)
+
+	if m.mode == modeFilter {
+		return subHeaderStyle.Render(summary) + "\n  Filter: " + m.filterInput.View()
+	}
+	if strings.TrimSpace(m.filterInput.Value()) != "" {
+		return subHeaderStyle.Render(summary + fmt.Sprintf("  |  Filter: %q (x to clear)", m.filterInput.Value()))
+	}
+	return subHeaderStyle.Render(summary)
+}
+
+func (m Model) viewTable(filtered []filteredItem) string {
+	panelWidth := m.width - 2
+	if panelWidth < 76 {
+		panelWidth = 76
+	}
+
+	header := fmt.Sprintf(
+		"%-20s %-18s %-13s %-7s %-16s %-8s %s",
+		"HOSTNAME", "DOMAIN", "STATUS", "PING", "USER", "IDLE", "NOTE",
+	)
+	var rows []string
+	rows = append(rows, tableHeaderStyle.Width(panelWidth-4).Render(header))
+
+	if len(filtered) == 0 {
+		if len(m.cfg.Hosts) == 0 {
+			rows = append(rows, mutedStyle.Render("  No computers added yet. Press 'a' to add one or 'i' to bulk import."))
+		} else {
+			rows = append(rows, mutedStyle.Render("  No computers match the current filter."))
+		}
+		return panelStyle.Width(panelWidth).Render(strings.Join(rows, "\n"))
+	}
+
+	maxRows := m.tableVisibleRows()
+	start := m.scrollOffset
+	end := start + maxRows
+	if end > len(filtered) {
+		end = len(filtered)
+	}
+
+	for i := start; i < end; i++ {
+		item := filtered[i]
+		st := item.state
+
+		pingStr := "-"
+		if st.Status == netcheck.StatusChecking {
+			pingStr = "..."
+		} else if st.Ping.Alive {
+			pingStr = fmt.Sprintf("%dms", st.Ping.Latency.Milliseconds())
+			if st.Ping.Latency <= time.Millisecond {
+				pingStr = "<1ms"
+			}
+		}
+
+		userStr := "-"
+		idleStr := "-"
+		if st.PrimarySession != nil {
+			userStr = st.PrimarySession.Username
+			if st.PrimarySession.IdleTimeRaw != "" {
+				idleStr = st.PrimarySession.IdleTimeRaw
+			}
+		} else if st.Status == netcheck.StatusFree {
+			userStr = "(none)"
+		} else if st.Status == netcheck.StatusError {
+			userStr = "(rpc err)"
+		}
+
+		statusPlain := string(st.Status)
+		badge := statusBadge(st.Status)
+		// Pad status column manually since ANSI codes affect fmt width
+		padStatus := ""
+		if len(statusPlain) < 13 {
+			padStatus = strings.Repeat(" ", 13-len(statusPlain))
+		}
+
+		line := fmt.Sprintf(
+			"%-20s %-18s %s%s %-7s %-16s %-8s %s",
+			truncate(st.Host.Hostname, 20),
+			truncate(st.Host.Domain, 18),
+			badge,
+			padStatus,
+			truncate(pingStr, 7),
+			truncate(userStr, 16),
+			truncate(idleStr, 8),
+			truncate(st.Host.Note, 20),
+		)
+
+		if i == m.cursor {
+			rows = append(rows, selectedRowStyle.Width(panelWidth-4).Render("> "+line))
+		} else {
+			rows = append(rows, normalRowStyle.Render("  "+line))
+		}
+	}
+
+	return panelStyle.Width(panelWidth).Render(strings.Join(rows, "\n"))
+}
+
+func (m Model) viewDetailPane(filtered []filteredItem) string {
+	panelWidth := m.width - 2
+	if panelWidth < 76 {
+		panelWidth = 76
+	}
+
+	if len(filtered) == 0 || m.cursor < 0 || m.cursor >= len(filtered) {
+		return panelStyle.Width(panelWidth).Render(mutedStyle.Render("Select a computer to view session details."))
+	}
+
+	st := filtered[m.cursor].state
+	var lines []string
+
+	ipStr := "-"
+	if st.Ping.IP != "" {
+		ipStr = st.Ping.IP
+	}
+	checkedStr := "-"
+	if !st.LastChecked.IsZero() {
+		checkedStr = st.LastChecked.Format("15:04:05")
+	}
+
+	credStr := "(current user)"
+	if st.CredUsed != "" {
+		credStr = st.CredUsed
+	}
+
+	lines = append(lines, fmt.Sprintf(
+		"Selected: %s   IP: %s   Status: %s   Cred: %s   Checked: %s",
+		lipgloss.NewStyle().Bold(true).Render(st.Host.FQDN()),
+		ipStr,
+		statusBadge(st.Status),
+		credStr,
+		checkedStr,
+	))
+
+	if st.QueryError != "" {
+		lines = append(lines, errorTextStyle.Render("Query Error: "+st.QueryError))
+	} else if len(st.Sessions) == 0 {
+		if st.Ping.Alive {
+			lines = append(lines, mutedStyle.Render("Sessions: No users logged in."))
+		} else {
+			lines = append(lines, mutedStyle.Render("Sessions: Host is unreachable / offline."))
+		}
+	} else {
+		lines = append(lines, fmt.Sprintf(
+			"%-18s %-14s %-4s %-12s %-10s %s",
+			"USERNAME", "SESSION", "ID", "STATE", "IDLE", "LOGON TIME",
+		))
+		maxShow := 3
+		for i, s := range st.Sessions {
+			if i >= maxShow {
+				lines = append(lines, mutedStyle.Render(fmt.Sprintf("... and %d more session(s)", len(st.Sessions)-maxShow)))
+				break
+			}
+			sessName := s.SessionName
+			if sessName == "" {
+				sessName = "-"
+			}
+			lines = append(lines, fmt.Sprintf(
+				"%-18s %-14s %-4d %-12s %-10s %s",
+				truncate(s.Username, 18),
+				truncate(sessName, 14),
+				s.ID,
+				truncate(s.State, 12),
+				truncate(s.IdleTimeRaw, 10),
+				s.LogonTime,
+			))
+		}
+	}
+
+	return panelStyle.Width(panelWidth).Render(strings.Join(lines, "\n"))
+}
+
+func (m Model) viewAddEditModal() string {
+	title := "Add Computer"
+	if m.editIndex >= 0 {
+		title = "Edit Computer"
+	}
+
+	domains := []string{
+		m.cfg.Domains[0],
+		m.cfg.Domains[1],
+		"(None / FQDN)",
+	}
+	var domButtons []string
+	for i, d := range domains {
+		if d == "" {
+			d = "(empty)"
+		}
+		if i == m.domainChoice {
+			domButtons = append(domButtons, lipgloss.NewStyle().Bold(true).Foreground(colorText).Background(colorPrimary).Padding(0, 1).Render(d))
+		} else {
+			domButtons = append(domButtons, mutedStyle.Padding(0, 1).Render(d))
+		}
+	}
+
+	domLabel := "Domain:"
+	if m.addEditFocus == 1 {
+		domLabel = lipgloss.NewStyle().Foreground(colorSecondary).Bold(true).Render("Domain (Left/Right):")
+	}
+
+	var b strings.Builder
+	b.WriteString(lipgloss.NewStyle().Bold(true).Foreground(colorSecondary).Render(title) + "\n\n")
+	b.WriteString("Hostname:\n" + m.hostInput.View() + "\n\n")
+	b.WriteString(domLabel + "\n" + strings.Join(domButtons, " ") + "\n\n")
+	b.WriteString("Note (optional):\n" + m.noteInput.View() + "\n")
+	if m.modalError != "" {
+		b.WriteString("\n" + errorTextStyle.Render(m.modalError))
+	}
+	b.WriteString("\n\n" + mutedStyle.Render("Tab: Next field  |  Enter: Save  |  Esc: Cancel"))
+
+	return modalStyle.Width(64).Render(b.String())
+}
+
+func (m Model) viewDeleteModal() string {
+	filtered := m.filteredHosts()
+	idx, ok := m.selectedConfigIndex(filtered)
+	target := ""
+	if ok {
+		target = m.cfg.Hosts[idx].FQDN()
+	}
+	body := fmt.Sprintf(
+		"%s\n\nRemove %s from managed computers?\n\n%s",
+		lipgloss.NewStyle().Bold(true).Foreground(colorRed).Render("Confirm Delete"),
+		lipgloss.NewStyle().Bold(true).Render(target),
+		mutedStyle.Render("y / Enter: Delete   |   n / Esc: Cancel"),
+	)
+	return modalStyle.Width(54).Render(body)
+}
+
+func (m Model) viewSettingsModal() string {
+	autoLabel := "Auto-Refresh: "
+	autoVal := "[ OFF ]"
+	if m.autoRefreshEdit {
+		autoVal = lipgloss.NewStyle().Foreground(colorGreen).Bold(true).Render("[ ON ]")
+	}
+	if m.settingsFocus == 6 {
+		autoLabel = lipgloss.NewStyle().Foreground(colorSecondary).Bold(true).Render("Auto-Refresh (Space):")
+	}
+
+	var b strings.Builder
+	b.WriteString(lipgloss.NewStyle().Bold(true).Foreground(colorSecondary).Render("Settings") + "\n\n")
+	b.WriteString("Domain 1 Suffix:\n" + m.dom1Input.View() + "\n")
+	b.WriteString("Domain 1 Cred Manager Target (optional):\n" + m.dom1CredInput.View() + "\n\n")
+	b.WriteString("Domain 2 Suffix:\n" + m.dom2Input.View() + "\n")
+	b.WriteString("Domain 2 Cred Manager Target (optional):\n" + m.dom2CredInput.View() + "\n\n")
+	b.WriteString("Refresh Interval (seconds):\n" + m.refreshInput.View() + "\n")
+	b.WriteString("Idle Threshold (minutes):\n" + m.idleInput.View() + "\n\n")
+	b.WriteString(autoLabel + " " + autoVal + "\n")
+	if m.modalError != "" {
+		b.WriteString("\n" + errorTextStyle.Render(m.modalError))
+	}
+	b.WriteString("\n" + mutedStyle.Render("Tip: Create targets in Windows with `cmdkey /add:<target> /user:DOM\\user /pass`"))
+	b.WriteString("\n" + mutedStyle.Render("Tab: Next field  |  Enter: Save  |  Esc: Cancel"))
+
+	return modalStyle.Width(72).Render(b.String())
+}
+
+func (m Model) viewImportModal() string {
+	var domButtons []string
+	for i, d := range m.cfg.Domains {
+		if d == "" {
+			d = fmt.Sprintf("Domain %d", i+1)
+		}
+		if i == m.importDomain {
+			domButtons = append(domButtons, lipgloss.NewStyle().Bold(true).Foreground(colorText).Background(colorPrimary).Padding(0, 1).Render(d))
+		} else {
+			domButtons = append(domButtons, mutedStyle.Padding(0, 1).Render(d))
+		}
+	}
+
+	domLabel := "Default Domain:"
+	if m.importFocus == 1 {
+		domLabel = lipgloss.NewStyle().Foreground(colorSecondary).Bold(true).Render("Default Domain (Left/Right):")
+	}
+
+	var b strings.Builder
+	b.WriteString(lipgloss.NewStyle().Bold(true).Foreground(colorSecondary).Render("Bulk Import Hosts (.txt / .csv)") + "\n\n")
+	b.WriteString("File Path:\n" + m.importPathInput.View() + "\n\n")
+	b.WriteString(domLabel + "\n" + strings.Join(domButtons, " ") + "\n\n")
+	b.WriteString(mutedStyle.Render("Format per line: hostname  OR  hostname,domain,note"))
+	if m.modalError != "" {
+		b.WriteString("\n\n" + errorTextStyle.Render(m.modalError))
+	}
+	b.WriteString("\n\n" + mutedStyle.Render("Tab: Next field  |  Enter: Import  |  Esc: Cancel"))
+
+	return modalStyle.Width(64).Render(b.String())
+}
+
+func (m Model) viewHelpModal() string {
+	help := strings.Join([]string{
+		lipgloss.NewStyle().Bold(true).Foreground(colorSecondary).Render("Keyboard Shortcuts"),
+		"",
+		"  Up/Down, j/k   Move selection",
+		"  a              Add computer",
+		"  e              Edit selected computer",
+		"  d / Delete     Delete selected computer",
+		"  r              Refresh selected computer",
+		"  R              Refresh all computers",
+		"  Space          Cycle domain filter (All / Domain 1 / Domain 2)",
+		"  /              Search / filter list",
+		"  x              Clear search & domain filter",
+		"  p              Pause / resume auto-refresh",
+		"  m              Launch RDP (mstsc) to selected computer",
+		"  c              Copy FQDN to clipboard",
+		"  y              Copy IP address to clipboard",
+		"  u              Copy active username to clipboard",
+		"  i              Bulk import hosts from .txt / .csv",
+		"  s              Settings (AD domains, intervals)",
+		"  q / Ctrl+C     Quit",
+		"",
+		mutedStyle.Render("Press Esc, Enter, or ? to close"),
+	}, "\n")
+	return modalStyle.Width(66).Render(help)
+}
+
+func truncate(s string, max int) string {
+	if max <= 0 {
+		return ""
+	}
+	runes := []rune(s)
+	if len(runes) <= max {
+		return s
+	}
+	if max <= 1 {
+		return string(runes[:max])
+	}
+	return string(runes[:max-1]) + "…"
+}

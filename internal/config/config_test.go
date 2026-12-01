@@ -1,0 +1,67 @@
+package config
+
+import (
+	"path/filepath"
+	"testing"
+)
+
+func TestHostEntryFQDN(t *testing.T) {
+	tests := []struct {
+		entry HostEntry
+		want  string
+	}{
+		{HostEntry{Hostname: "pc01", Domain: "corp.local"}, "pc01.corp.local"},
+		{HostEntry{Hostname: "pc01.other.local", Domain: "corp.local"}, "pc01.other.local"},
+		{HostEntry{Hostname: "pc01", Domain: ""}, "pc01"},
+		{HostEntry{Hostname: "  pc02  ", Domain: " ad2.local "}, "pc02.ad2.local"},
+	}
+
+	for _, tc := range tests {
+		if got := tc.entry.FQDN(); got != tc.want {
+			t.Errorf("FQDN(%+v) = %q, want %q", tc.entry, got, tc.want)
+		}
+	}
+}
+
+func TestSaveAndLoad(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "sub", "config.json")
+
+	cfg := DefaultConfig()
+	cfg.Domains = [2]string{"alpha.local", "beta.local"}
+	cfg.DomainCreds = [2]string{"", "pong-beta"}
+	cfg.Settings.RefreshIntervalSec = 45
+	cfg.Settings.IdleThresholdMin = 10
+	cfg.Hosts = []HostEntry{
+		{Hostname: "ws-01", Domain: "alpha.local", Note: "Finance"},
+		{Hostname: "ws-02", Domain: "beta.local"},
+	}
+
+	if err := Save(path, cfg); err != nil {
+		t.Fatalf("Save failed: %v", err)
+	}
+
+	loaded, err := Load(path)
+	if err != nil {
+		t.Fatalf("Load failed: %v", err)
+	}
+
+	if loaded.Domains != cfg.Domains {
+		t.Errorf("Domains = %v, want %v", loaded.Domains, cfg.Domains)
+	}
+	if loaded.DomainCreds != cfg.DomainCreds {
+		t.Errorf("DomainCreds = %v, want %v", loaded.DomainCreds, cfg.DomainCreds)
+	}
+	if got := loaded.ExplicitCredTarget(HostEntry{Hostname: "ws-02", Domain: "beta.local"}); got != "pong-beta" {
+		t.Errorf("ExplicitCredTarget = %q, want pong-beta", got)
+	}
+	if got := loaded.ExplicitCredTarget(HostEntry{Hostname: "ws-01", Domain: "alpha.local"}); got != "" {
+		t.Errorf("ExplicitCredTarget = %q, want empty", got)
+	}
+	if loaded.Settings.RefreshIntervalSec != 45 || loaded.Settings.IdleThresholdMin != 10 {
+		t.Errorf("Settings = %+v, want %+v", loaded.Settings, cfg.Settings)
+	}
+	if len(loaded.Hosts) != 2 || loaded.Hosts[0].FQDN() != "ws-01.alpha.local" {
+		t.Errorf("Hosts = %+v, want 2 hosts", loaded.Hosts)
+	}
+}

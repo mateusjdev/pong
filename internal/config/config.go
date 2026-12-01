@@ -1,0 +1,135 @@
+package config
+
+import (
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+)
+
+// HostEntry represents a managed computer in Active Directory.
+type HostEntry struct {
+	Hostname string `json:"hostname"`
+	Domain   string `json:"domain"`
+	Note     string `json:"note,omitempty"`
+}
+
+// FQDN returns the fully qualified domain name for the host.
+// If Hostname already contains a dot or Domain is empty, Hostname is returned as-is.
+func (h HostEntry) FQDN() string {
+	host := strings.TrimSpace(h.Hostname)
+	dom := strings.TrimSpace(h.Domain)
+	if host == "" {
+		return ""
+	}
+	if strings.Contains(host, ".") || dom == "" {
+		return host
+	}
+	return host + "." + dom
+}
+
+// Settings holds user-configurable application settings.
+type Settings struct {
+	RefreshIntervalSec int  `json:"refresh_interval_sec"`
+	IdleThresholdMin   int  `json:"idle_threshold_min"`
+	AutoRefresh        bool `json:"auto_refresh"`
+}
+
+// Config is the root persisted configuration.
+type Config struct {
+	Domains     [2]string   `json:"domains"`
+	DomainCreds [2]string   `json:"domain_creds,omitempty"`
+	Settings    Settings    `json:"settings"`
+	Hosts       []HostEntry `json:"hosts"`
+}
+
+// ExplicitCredTarget returns the configured Windows Credential Manager target
+// for the host's domain, or "" if none is explicitly configured.
+func (c Config) ExplicitCredTarget(h HostEntry) string {
+	dom := strings.TrimSpace(h.Domain)
+	if dom == "" {
+		return ""
+	}
+	for i, d := range c.Domains {
+		if strings.EqualFold(strings.TrimSpace(d), dom) {
+			return strings.TrimSpace(c.DomainCreds[i])
+		}
+	}
+	return ""
+}
+
+// DefaultConfig returns a Config with sensible defaults.
+func DefaultConfig() Config {
+	return Config{
+		Domains: [2]string{"domain1.local", "domain2.local"},
+		Settings: Settings{
+			RefreshIntervalSec: 30,
+			IdleThresholdMin:   5,
+			AutoRefresh:        true,
+		},
+		Hosts: []HostEntry{},
+	}
+}
+
+// DefaultPath resolves the configuration file path.
+// If ./config.json exists in the current working directory, it is used;
+// otherwise %APPDATA%\pong\config.json (or os.UserConfigDir) is used.
+func DefaultPath() (string, error) {
+	if _, err := os.Stat("config.json"); err == nil {
+		abs, err := filepath.Abs("config.json")
+		if err == nil {
+			return abs, nil
+		}
+		return "config.json", nil
+	}
+
+	dir, err := os.UserConfigDir()
+	if err != nil {
+		return "config.json", nil
+	}
+	return filepath.Join(dir, "pong", "config.json"), nil
+}
+
+// Load reads the configuration from path, returning DefaultConfig if the file does not exist.
+func Load(path string) (Config, error) {
+	cfg := DefaultConfig()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return cfg, nil
+		}
+		return cfg, err
+	}
+
+	if err := json.Unmarshal(data, &cfg); err != nil {
+		return cfg, err
+	}
+
+	if cfg.Settings.RefreshIntervalSec <= 0 {
+		cfg.Settings.RefreshIntervalSec = 30
+	}
+	if cfg.Settings.IdleThresholdMin <= 0 {
+		cfg.Settings.IdleThresholdMin = 5
+	}
+	if cfg.Hosts == nil {
+		cfg.Hosts = []HostEntry{}
+	}
+	return cfg, nil
+}
+
+// Save writes the configuration to path, creating parent directories if needed.
+func Save(path string, cfg Config) error {
+	dir := filepath.Dir(path)
+	if dir != "" && dir != "." {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			return err
+		}
+	}
+
+	data, err := json.MarshalIndent(cfg, "", "  ")
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(path, data, 0o644)
+}
