@@ -356,6 +356,15 @@ func (m Model) viewSettingsModal() string {
 		autoLabel = lipgloss.NewStyle().Foreground(colorSecondary).Bold(true).Render("Auto-Refresh (Space):")
 	}
 
+	startupLabel := "Auto-Ping on Startup: "
+	startupVal := "[ OFF ]"
+	if m.autoStartupEdit {
+		startupVal = lipgloss.NewStyle().Foreground(colorGreen).Bold(true).Render("[ ON ]")
+	}
+	if m.settingsFocus == 7 {
+		startupLabel = lipgloss.NewStyle().Foreground(colorSecondary).Bold(true).Render("Auto-Ping on Startup (Space):")
+	}
+
 	var b strings.Builder
 	b.WriteString(lipgloss.NewStyle().Bold(true).Foreground(colorSecondary).Render("Settings") + "\n\n")
 	b.WriteString("Domain 1 Suffix:\n" + m.dom1Input.View() + "\n")
@@ -365,6 +374,7 @@ func (m Model) viewSettingsModal() string {
 	b.WriteString("Refresh Interval (seconds):\n" + m.refreshInput.View() + "\n")
 	b.WriteString("Idle Threshold (minutes):\n" + m.idleInput.View() + "\n\n")
 	b.WriteString(autoLabel + " " + autoVal + "\n")
+	b.WriteString(startupLabel + " " + startupVal + "\n")
 	if m.modalError != "" {
 		b.WriteString("\n" + errorTextStyle.Render(m.modalError))
 	}

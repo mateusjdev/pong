@@ -69,7 +69,8 @@ type Model struct {
 	refreshInput    textinput.Model
 	idleInput       textinput.Model
 	autoRefreshEdit bool
-	settingsFocus   int // 0..6
+	autoStartupEdit bool
+	settingsFocus   int // 0..7
 
 	// Bulk import modal state
 	importPathInput textinput.Model
@@ -169,7 +170,7 @@ func hostKey(h config.HostEntry) string {
 // Init starts the initial host checks, spinner, and auto-refresh ticker.
 func (m Model) Init() tea.Cmd {
 	cmds := []tea.Cmd{m.spinner.Tick}
-	if len(m.cfg.Hosts) > 0 {
+	if m.cfg.Settings.AutoPingOnStartup && len(m.cfg.Hosts) > 0 {
 		m.checkingAll = true
 		cmds = append(cmds, checkAllCmd(m.cfg))
 	}
@@ -611,6 +612,7 @@ func (m *Model) openSettingsModal() {
 	m.refreshInput.SetValue(strconv.Itoa(m.cfg.Settings.RefreshIntervalSec))
 	m.idleInput.SetValue(strconv.Itoa(m.cfg.Settings.IdleThresholdMin))
 	m.autoRefreshEdit = m.cfg.Settings.AutoRefresh
+	m.autoStartupEdit = m.cfg.Settings.AutoPingOnStartup
 	m.settingsFocus = 0
 	m.syncSettingsFocus()
 }
@@ -622,15 +624,19 @@ func (m Model) updateSettingsMode(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	case "tab", "shift+tab":
 		if msg.String() == "shift+tab" {
-			m.settingsFocus = (m.settingsFocus + 6) % 7
+			m.settingsFocus = (m.settingsFocus + 7) % 8
 		} else {
-			m.settingsFocus = (m.settingsFocus + 1) % 7
+			m.settingsFocus = (m.settingsFocus + 1) % 8
 		}
 		m.syncSettingsFocus()
 		return m, nil
 	case " ", "left", "right":
 		if m.settingsFocus == 6 {
 			m.autoRefreshEdit = !m.autoRefreshEdit
+			return m, nil
+		}
+		if m.settingsFocus == 7 {
+			m.autoStartupEdit = !m.autoStartupEdit
 			return m, nil
 		}
 	case "enter":
@@ -656,6 +662,7 @@ func (m Model) updateSettingsMode(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.cfg.Settings.RefreshIntervalSec = refSec
 		m.cfg.Settings.IdleThresholdMin = idleMin
 		m.cfg.Settings.AutoRefresh = m.autoRefreshEdit
+		m.cfg.Settings.AutoPingOnStartup = m.autoStartupEdit
 
 		if err := config.Save(m.cfgPath, m.cfg); err != nil {
 			m.modalError = "Save failed: " + err.Error()

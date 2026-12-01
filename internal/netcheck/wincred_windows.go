@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"strings"
+	"sync"
 	"syscall"
 	"unicode/utf16"
 	"unsafe"
@@ -29,6 +30,10 @@ var (
 	procCredReadW           = advapi32.NewProc("CredReadW")
 	procCredFree            = advapi32.NewProc("CredFree")
 	procCreateProcessLogonW = advapi32.NewProc("CreateProcessWithLogonW")
+
+	// logonMu serializes inheritable pipe creation + CreateProcessWithLogonW
+	// so concurrent workers never inherit each other's writePipe handle.
+	logonMu sync.Mutex
 )
 
 type credentialW struct {
@@ -98,7 +103,7 @@ func readCredManager(target string) (*WinCredential, error) {
 		return nil, err
 	}
 
-	for _, credType := range []uint32{credTypeDomainPassword, credTypeGeneric} {
+	for _, credType := range []uint32{credTypeGeneric, credTypeDomainPassword} {
 		var credPtr *credentialW
 		r1, _, callErr := procCredReadW.Call(
 			uintptr(unsafe.Pointer(targetPtr)),
@@ -120,6 +125,10 @@ func readCredManager(target string) (*WinCredential, error) {
 		}
 		password := decodeCredBlob(cred.CredentialBlob, cred.CredentialBlobSize)
 		procCredFree.Call(uintptr(unsafe.Pointer(credPtr)))
+
+		if password == "" && credType == credTypeDomainPassword {
+			return nil, fmt.Errorf("credential %q has no readable password (re-save with: cmdkey /generic:%s /user:%s /pass:*)", target, target, rawUser)
+		}
 
 		dom, usr := SplitDomainUser(rawUser)
 		return &WinCredential{
@@ -184,14 +193,17 @@ func runQueryUserWithCred(ctx context.Context, target string, cred *WinCredentia
 	sa.Length = uint32(unsafe.Sizeof(sa))
 	sa.InheritHandle = 1
 
+	logonMu.Lock()
 	var readPipe, writePipe windows.Handle
 	if err := windows.CreatePipe(&readPipe, &writePipe, &sa, 0); err != nil {
+		logonMu.Unlock()
 		return nil, err
 	}
-	defer windows.CloseHandle(readPipe)
 
 	if err := windows.SetHandleInformation(readPipe, windows.HANDLE_FLAG_INHERIT, 0); err != nil {
+		windows.CloseHandle(readPipe)
 		windows.CloseHandle(writePipe)
+		logonMu.Unlock()
 		return nil, err
 	}
 
@@ -217,23 +229,25 @@ func runQueryUserWithCred(ctx context.Context, target string, cred *WinCredentia
 		uintptr(unsafe.Pointer(&si)),
 		uintptr(unsafe.Pointer(&pi)),
 	)
-	// Close write end in parent so EOF is signaled when child exits.
 	windows.CloseHandle(writePipe)
+	logonMu.Unlock()
 
 	if r1 == 0 {
+		windows.CloseHandle(readPipe)
 		return nil, fmt.Errorf("CreateProcessWithLogonW failed: %w", callErr)
 	}
 	defer windows.CloseHandle(pi.Process)
 	defer windows.CloseHandle(pi.Thread)
 
-	// Read stdout/stderr pipe concurrently.
+	f := os.NewFile(uintptr(readPipe), "pipe")
+	defer f.Close()
+
 	type readResult struct {
 		data []byte
 		err  error
 	}
 	readCh := make(chan readResult, 1)
 	go func() {
-		f := os.NewFile(uintptr(readPipe), "pipe")
 		var buf bytes.Buffer
 		_, rErr := io.Copy(&buf, f)
 		readCh <- readResult{data: buf.Bytes(), err: rErr}
@@ -248,6 +262,7 @@ func runQueryUserWithCred(ctx context.Context, target string, cred *WinCredentia
 	select {
 	case <-ctx.Done():
 		_ = windows.TerminateProcess(pi.Process, 1)
+		_ = f.Close()
 		<-waitCh
 		res := <-readCh
 		return res.data, ctx.Err()

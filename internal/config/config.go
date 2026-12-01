@@ -34,6 +34,7 @@ type Settings struct {
 	RefreshIntervalSec int  `json:"refresh_interval_sec"`
 	IdleThresholdMin   int  `json:"idle_threshold_min"`
 	AutoRefresh        bool `json:"auto_refresh"`
+	AutoPingOnStartup  bool `json:"auto_ping_on_startup"`
 }
 
 // Config is the root persisted configuration.
@@ -67,6 +68,7 @@ func DefaultConfig() Config {
 			RefreshIntervalSec: 30,
 			IdleThresholdMin:   5,
 			AutoRefresh:        true,
+			AutoPingOnStartup:  true,
 		},
 		Hosts: []HostEntry{},
 	}

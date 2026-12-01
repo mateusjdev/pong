@@ -57,11 +57,17 @@ func CheckHost(ctx context.Context, cfg config.Config, host config.HostEntry) Ho
 		state.Status = StatusError
 		return state
 	}
-	if cred != nil {
+	queryTarget := fqdn
+	if cred != nil && pingRes.IP != "" {
+		// Use IP when authenticating across untrusted domains so RPC uses NTLM over IPC$
+		// instead of failing Kerberos with error 1825 (0x721).
+		queryTarget = pingRes.IP
+		state.CredUsed = cred.Target
+	} else if cred != nil {
 		state.CredUsed = cred.Target
 	}
 
-	sessions, qErr := QueryUser(ctx, fqdn, cred)
+	sessions, qErr := QueryUser(ctx, queryTarget, cred)
 	if qErr != nil {
 		state.QueryError = qErr.Error()
 	}
