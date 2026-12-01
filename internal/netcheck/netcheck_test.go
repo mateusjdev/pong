@@ -65,6 +65,12 @@ func TestParseQUserOutput(t *testing.T) {
 	if len(ptSess) != 2 || !ptSess[0].IsActive || !ptSess[1].IsDisc {
 		t.Errorf("PT sessions = %+v", ptSess)
 	}
+
+	errOut := "Error 0x000006BA enumerating sessionnames\nError [1722]:The RPC server is unavailable."
+	errSess, err := ParseQUserOutput(errOut)
+	if err != nil || len(errSess) != 0 {
+		t.Errorf("expected 0 sessions for error text, got (%+v, %v)", errSess, err)
+	}
 }
 
 func TestDetermineStatus(t *testing.T) {

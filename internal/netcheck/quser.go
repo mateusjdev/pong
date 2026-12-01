@@ -43,18 +43,22 @@ func QueryUser(ctx context.Context, target string, cred *WinCredential) ([]UserS
 		return nil, nil
 	}
 
-	if err != nil {
-		if out != "" {
+	// query.exe frequently exits with code 1 even on success; parse output first.
+	if out != "" {
+		sessions, parseErr := ParseQUserOutput(out)
+		if parseErr == nil && len(sessions) > 0 {
+			return sessions, nil
+		}
+		if err != nil {
 			return nil, errors.New(compactError(out))
 		}
-		return nil, err
+		return sessions, parseErr
 	}
 
-	sessions, parseErr := ParseQUserOutput(out)
-	if parseErr != nil {
-		return nil, parseErr
+	if err != nil {
+		return nil, err
 	}
-	return sessions, nil
+	return nil, nil
 }
 
 // ParseQUserOutput parses the text output of `query user` across English and localized Windows locales.
