@@ -136,8 +136,8 @@ func (m Model) viewTable(filtered []filteredItem) string {
 	}
 
 	header := fmt.Sprintf(
-		"%-20s %-18s %-13s %-7s %-16s %-8s %s",
-		"HOSTNAME", "DOMAIN", "STATUS", "PING", "USER", "IDLE", "NOTE",
+		"%-1s %-20s %-18s %-13s %-7s %-16s %-8s %s",
+		"", "HOSTNAME", "DOMAIN", "STATUS", "PING", "USER", "IDLE", "NOTE",
 	)
 	var rows []string
 	rows = append(rows, tableHeaderStyle.Width(panelWidth-4).Render(header))
