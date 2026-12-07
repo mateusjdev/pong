@@ -15,6 +15,7 @@ const (
 	StatusUnknown      HostStatus = "Unknown"
 	StatusChecking     HostStatus = "Checking"
 	StatusOffline      HostStatus = "Offline"
+	StatusOnline       HostStatus = "Online"
 	StatusFree         HostStatus = "Free"
 	StatusUsing        HostStatus = "Using"
 	StatusIdle         HostStatus = "Idle"
@@ -47,6 +48,11 @@ func CheckHost(ctx context.Context, cfg config.Config, host config.HostEntry) Ho
 
 	if !pingRes.Alive {
 		state.Status = StatusOffline
+		return state
+	}
+
+	if host.PingOnly {
+		state.Status = StatusOnline
 		return state
 	}
 

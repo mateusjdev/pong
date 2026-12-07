@@ -109,11 +109,12 @@ func (m Model) viewSummaryBar() string {
 	}
 
 	summary := fmt.Sprintf(
-		"Total:%d  Using:%d  Idle:%d  Free:%d  Disc:%d  Offline:%d  Err:%d   |   Domain: [%s]",
+		"Total:%d  Using:%d  Idle:%d  Free:%d  Online:%d  Disc:%d  Offline:%d  Err:%d   |   Domain: [%s]",
 		len(m.cfg.Hosts),
 		counts[netcheck.StatusUsing],
 		counts[netcheck.StatusIdle],
 		counts[netcheck.StatusFree],
+		counts[netcheck.StatusOnline],
 		counts[netcheck.StatusDisconnected],
 		counts[netcheck.StatusOffline],
 		counts[netcheck.StatusError],
@@ -181,6 +182,8 @@ func (m Model) viewTable(filtered []filteredItem) string {
 			}
 		} else if st.Status == netcheck.StatusFree {
 			userStr = "(none)"
+		} else if st.Status == netcheck.StatusOnline {
+			userStr = "(ping only)"
 		} else if st.Status == netcheck.StatusError {
 			userStr = "(rpc err)"
 		}
@@ -317,11 +320,22 @@ func (m Model) viewAddEditModal() string {
 		domLabel = lipgloss.NewStyle().Foreground(colorSecondary).Bold(true).Render("Domain (Left/Right):")
 	}
 
+	pingOnlyVal := "[ ] No (check quser)"
+	if m.pingOnlyChoice {
+		pingOnlyVal = "[x] Yes (ping only, skip quser)"
+	}
+	pingOnlyLabel := "Ping-Only:"
+	if m.addEditFocus == 3 {
+		pingOnlyLabel = lipgloss.NewStyle().Foreground(colorSecondary).Bold(true).Render("Ping-Only (Space/Left/Right):")
+		pingOnlyVal = lipgloss.NewStyle().Bold(true).Foreground(colorText).Background(colorPrimary).Padding(0, 1).Render(pingOnlyVal)
+	}
+
 	var b strings.Builder
 	b.WriteString(lipgloss.NewStyle().Bold(true).Foreground(colorSecondary).Render(title) + "\n\n")
 	b.WriteString("Hostname:\n" + m.hostInput.View() + "\n\n")
 	b.WriteString(domLabel + "\n" + strings.Join(domButtons, " ") + "\n\n")
-	b.WriteString("Note (optional):\n" + m.noteInput.View() + "\n")
+	b.WriteString("Note (optional):\n" + m.noteInput.View() + "\n\n")
+	b.WriteString(pingOnlyLabel + " " + pingOnlyVal + "\n")
 	if m.modalError != "" {
 		b.WriteString("\n" + errorTextStyle.Render(m.modalError))
 	}

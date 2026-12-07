@@ -13,6 +13,7 @@ type HostEntry struct {
 	Hostname string `json:"hostname"`
 	Domain   string `json:"domain"`
 	Note     string `json:"note,omitempty"`
+	PingOnly bool   `json:"ping_only,omitempty"`
 }
 
 // FQDN returns the fully qualified domain name for the host.

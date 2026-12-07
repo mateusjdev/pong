@@ -57,7 +57,8 @@ type Model struct {
 	editIndex     int // -1 for add, >=0 for edit
 	hostInput     textinput.Model
 	noteInput     textinput.Model
-	domainChoice  int // 0 = Domain[0], 1 = Domain[1], 2 = None/FQDN
+	domainChoice   int // 0 = Domain[0], 1 = Domain[1], 2 = None/FQDN
+	pingOnlyChoice bool
 	addEditFocus  int // 0 = hostname, 1 = domain, 2 = note
 	modalError    string
 
@@ -461,6 +462,7 @@ func (m *Model) openAddModal() {
 	if m.domainFilter == 2 {
 		m.domainChoice = 1
 	}
+	m.pingOnlyChoice = false
 	m.addEditFocus = 0
 	m.hostInput.Focus()
 	m.noteInput.Blur()
@@ -482,6 +484,7 @@ func (m *Model) openEditModal(idx int) {
 		m.domainChoice = 2
 	}
 	m.addEditFocus = 0
+	m.pingOnlyChoice = h.PingOnly
 	m.hostInput.Focus()
 	m.noteInput.Blur()
 }
@@ -493,9 +496,9 @@ func (m Model) updateAddEditMode(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	case "tab", "shift+tab":
 		if msg.String() == "shift+tab" {
-			m.addEditFocus = (m.addEditFocus + 2) % 3
+			m.addEditFocus = (m.addEditFocus + 3) % 4
 		} else {
-			m.addEditFocus = (m.addEditFocus + 1) % 3
+			m.addEditFocus = (m.addEditFocus + 1) % 4
 		}
 		m.syncAddEditFocus()
 		return m, nil
@@ -506,6 +509,10 @@ func (m Model) updateAddEditMode(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			} else {
 				m.domainChoice = (m.domainChoice + 1) % 3
 			}
+			return m, nil
+		}
+		if m.addEditFocus == 3 {
+			m.pingOnlyChoice = !m.pingOnlyChoice
 			return m, nil
 		}
 	case "enter":
@@ -524,6 +531,7 @@ func (m Model) updateAddEditMode(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			Hostname: hostname,
 			Domain:   domain,
 			Note:     strings.TrimSpace(m.noteInput.Value()),
+			PingOnly: m.pingOnlyChoice,
 		}
 
 		// Prevent duplicates

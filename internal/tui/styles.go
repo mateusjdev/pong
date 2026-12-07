@@ -74,7 +74,7 @@ var (
 func statusBadge(status netcheck.HostStatus) string {
 	var color lipgloss.Color
 	switch status {
-	case netcheck.StatusFree:
+	case netcheck.StatusFree, netcheck.StatusOnline:
 		color = colorGreen
 	case netcheck.StatusUsing:
 		color = colorCyan
