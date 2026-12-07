@@ -83,9 +83,7 @@ func (m Model) viewMain() string {
 		b.WriteString("\n")
 	}
 
-	b.WriteString(footerStyle.Render(
-		"a:Add  e:Edit  d:Del  r:Ping  R:All  space:Domain  /:Filter  m:RDP  c:CopyFQDN  y:CopyIP  u:CopyUser  i:Import  s:Settings  ?:Help  q:Quit",
-	))
+	b.WriteString(footerStyle.Render(m.viewFooter()))
 
 	return b.String()
 }
@@ -434,26 +432,39 @@ func (m Model) viewHelpModal() string {
 		lipgloss.NewStyle().Bold(true).Foreground(colorSecondary).Render("Keyboard Shortcuts"),
 		"",
 		"  Up/Down, j/k   Move selection",
-		"  a              Add computer",
-		"  e              Edit selected computer",
-		"  d / Delete     Delete selected computer",
-		"  r              Refresh selected computer",
-		"  R              Refresh all computers",
-		"  Space          Cycle domain filter (All / Domain 1 / Domain 2)",
-		"  /              Search / filter list",
-		"  x              Clear search & domain filter",
+		"  a              Add menu (a:Add normal, i:Import)",
+		"  e              Edit menu (c:Change, r:Remove)",
+		"  c              Copy menu (i:IP, h:Hostname, u:User)",
+		"  m              Connect menu (r:RDP)",
+		"  Delete         Delete selected computer",
+		"  r              Ping menu (s:Selected, a:All)",
+		"  /              Filter menu (t:Text, d:Domain, x:Clear)",
 		"  p              Pause / resume auto-refresh",
-		"  m              Launch RDP (mstsc) to selected computer",
-		"  c              Copy FQDN to clipboard",
-		"  y              Copy IP address to clipboard",
-		"  u              Copy active username to clipboard",
-		"  i              Bulk import hosts from .txt / .csv",
 		"  s              Settings (AD domains, intervals)",
 		"  q / Ctrl+C     Quit",
 		"",
 		mutedStyle.Render("Press Esc, Enter, or ? to close"),
 	}, "\n")
 	return modalStyle.Width(66).Render(help)
+}
+
+func (m Model) viewFooter() string {
+	switch m.submenu {
+	case submenuCopy:
+		return "Copy >  i:IP  h:Hostname  u:User  esc:Back"
+	case submenuAdd:
+		return "Add >  a:Add normal  i:Import  esc:Back"
+	case submenuEdit:
+		return "Edit >  c:Change  r:Remove  esc:Back"
+	case submenuConnect:
+		return "Connect >  r:RDP  esc:Back"
+	case submenuPing:
+		return "Ping >  s:Selected  a:All  esc:Back"
+	case submenuFilter:
+		return "Filter >  t:Text  d:Domain  x:Clear  esc:Back"
+	default:
+		return "a:Add  e:Edit  c:Copy  m:Connect  r:Ping  /:Filter  s:Settings  ?:Help  q:Quit"
+	}
 }
 
 func truncate(s string, max int) string {

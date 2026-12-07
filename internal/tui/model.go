@@ -28,6 +28,18 @@ const (
 	modeHelp
 )
 
+type footerSubmenu int
+
+const (
+	submenuNone footerSubmenu = iota
+	submenuCopy
+	submenuAdd
+	submenuEdit
+	submenuConnect
+	submenuPing
+	submenuFilter
+)
+
 type allCheckedMsg struct {
 	results []netcheck.HostState
 }
@@ -48,6 +60,7 @@ type Model struct {
 	states map[string]netcheck.HostState
 
 	mode         viewMode
+	submenu      footerSubmenu
 	cursor       int
 	scrollOffset int
 	domainFilter int // 0 = All, 1 = Domain[0], 2 = Domain[1]
@@ -285,6 +298,10 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 func (m Model) updateListMode(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	filtered := m.filteredHosts()
+	if m.submenu != submenuNone {
+		return m.updateSubmenu(msg, filtered)
+	}
+
 	switch msg.String() {
 	case "q":
 		return m, tea.Quit
@@ -303,20 +320,8 @@ func (m Model) updateListMode(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.ensureCursorVisible(len(filtered))
 		}
 		return m, nil
-	case " ":
-		m.domainFilter = (m.domainFilter + 1) % 3
-		m.cursor = 0
-		m.scrollOffset = 0
-		return m, nil
 	case "/":
-		m.mode = modeFilter
-		m.filterInput.Focus()
-		return m, textinput.Blink
-	case "x":
-		m.filterInput.SetValue("")
-		m.domainFilter = 0
-		m.cursor = 0
-		m.scrollOffset = 0
+		m.submenu = submenuFilter
 		return m, nil
 	case "p":
 		m.cfg.Settings.AutoRefresh = !m.cfg.Settings.AutoRefresh
@@ -329,38 +334,19 @@ func (m Model) updateListMode(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 		return m, m.setToast("Auto-refresh paused", false)
 
-	case "R":
-		if len(m.cfg.Hosts) == 0 || m.checkingAll {
-			return m, nil
-		}
-		m.checkingAll = true
-		return m, checkAllCmd(m.cfg)
-
 	case "r":
-		idx, ok := m.selectedConfigIndex(filtered)
-		if !ok {
-			return m, nil
-		}
-		h := m.cfg.Hosts[idx]
-		st := m.states[hostKey(h)]
-		st.Host = h
-		st.Status = netcheck.StatusChecking
-		m.states[hostKey(h)] = st
-		return m, checkHostCmd(m.cfg, h)
+		m.submenu = submenuPing
+		return m, nil
 
 	case "a":
-		m.openAddModal()
-		return m, textinput.Blink
+		m.submenu = submenuAdd
+		return m, nil
 
 	case "e":
-		idx, ok := m.selectedConfigIndex(filtered)
-		if !ok {
-			return m, nil
-		}
-		m.openEditModal(idx)
-		return m, textinput.Blink
+		m.submenu = submenuEdit
+		return m, nil
 
-	case "d", "delete":
+	case "delete":
 		if _, ok := m.selectedConfigIndex(filtered); !ok {
 			return m, nil
 		}
@@ -371,59 +357,143 @@ func (m Model) updateListMode(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.openSettingsModal()
 		return m, textinput.Blink
 
-	case "i":
-		m.openImportModal()
-		return m, textinput.Blink
-
 	case "m":
-		idx, ok := m.selectedConfigIndex(filtered)
-		if !ok {
-			return m, nil
-		}
-		fqdn := m.cfg.Hosts[idx].FQDN()
-		if err := launchRDP(fqdn); err != nil {
-			return m, m.setToast("RDP failed: "+err.Error(), true)
-		}
-		return m, m.setToast("Launched RDP to "+fqdn, false)
+		m.submenu = submenuConnect
+		return m, nil
 
 	case "c":
-		idx, ok := m.selectedConfigIndex(filtered)
-		if !ok {
-			return m, nil
-		}
-		fqdn := m.cfg.Hosts[idx].FQDN()
-		if err := copyText(fqdn); err != nil {
-			return m, m.setToast("Copy failed: "+err.Error(), true)
-		}
-		return m, m.setToast("Copied "+fqdn, false)
+		m.submenu = submenuCopy
+		return m, nil
+	}
 
-	case "y":
-		idx, ok := m.selectedConfigIndex(filtered)
-		if !ok {
-			return m, nil
-		}
-		st := m.states[hostKey(m.cfg.Hosts[idx])]
-		if st.Ping.IP == "" {
-			return m, m.setToast("No IP resolved yet", true)
-		}
-		if err := copyText(st.Ping.IP); err != nil {
-			return m, m.setToast("Copy failed: "+err.Error(), true)
-		}
-		return m, m.setToast("Copied IP "+st.Ping.IP, false)
+	return m, nil
+}
 
-	case "u":
-		idx, ok := m.selectedConfigIndex(filtered)
-		if !ok {
+func (m Model) updateSubmenu(msg tea.KeyMsg, filtered []filteredItem) (tea.Model, tea.Cmd) {
+	active := m.submenu
+	m.submenu = submenuNone
+
+	switch active {
+	case submenuCopy:
+		switch msg.String() {
+		case "i":
+			idx, ok := m.selectedConfigIndex(filtered)
+			if !ok {
+				return m, nil
+			}
+			st := m.states[hostKey(m.cfg.Hosts[idx])]
+			if st.Ping.IP == "" {
+				return m, m.setToast("No IP resolved yet", true)
+			}
+			if err := copyText(st.Ping.IP); err != nil {
+				return m, m.setToast("Copy failed: "+err.Error(), true)
+			}
+			return m, m.setToast("Copied IP "+st.Ping.IP, false)
+		case "h":
+			idx, ok := m.selectedConfigIndex(filtered)
+			if !ok {
+				return m, nil
+			}
+			fqdn := m.cfg.Hosts[idx].FQDN()
+			if err := copyText(fqdn); err != nil {
+				return m, m.setToast("Copy failed: "+err.Error(), true)
+			}
+			return m, m.setToast("Copied "+fqdn, false)
+		case "u":
+			idx, ok := m.selectedConfigIndex(filtered)
+			if !ok {
+				return m, nil
+			}
+			st := m.states[hostKey(m.cfg.Hosts[idx])]
+			if st.PrimarySession == nil || st.PrimarySession.Username == "" {
+				return m, m.setToast("No active user on host", true)
+			}
+			if err := copyText(st.PrimarySession.Username); err != nil {
+				return m, m.setToast("Copy failed: "+err.Error(), true)
+			}
+			return m, m.setToast("Copied user "+st.PrimarySession.Username, false)
+		}
+
+	case submenuAdd:
+		switch msg.String() {
+		case "a":
+			m.openAddModal()
+			return m, textinput.Blink
+		case "i":
+			m.openImportModal()
+			return m, textinput.Blink
+		}
+
+	case submenuEdit:
+		switch msg.String() {
+		case "c":
+			idx, ok := m.selectedConfigIndex(filtered)
+			if !ok {
+				return m, nil
+			}
+			m.openEditModal(idx)
+			return m, textinput.Blink
+		case "r":
+			if _, ok := m.selectedConfigIndex(filtered); !ok {
+				return m, nil
+			}
+			m.mode = modeDelete
 			return m, nil
 		}
-		st := m.states[hostKey(m.cfg.Hosts[idx])]
-		if st.PrimarySession == nil || st.PrimarySession.Username == "" {
-			return m, m.setToast("No active user on host", true)
+
+	case submenuConnect:
+		switch msg.String() {
+		case "r":
+			idx, ok := m.selectedConfigIndex(filtered)
+			if !ok {
+				return m, nil
+			}
+			fqdn := m.cfg.Hosts[idx].FQDN()
+			if err := launchRDP(fqdn); err != nil {
+				return m, m.setToast("RDP failed: "+err.Error(), true)
+			}
+			return m, m.setToast("Launched RDP to "+fqdn, false)
 		}
-		if err := copyText(st.PrimarySession.Username); err != nil {
-			return m, m.setToast("Copy failed: "+err.Error(), true)
+
+	case submenuPing:
+		switch msg.String() {
+		case "s":
+			idx, ok := m.selectedConfigIndex(filtered)
+			if !ok {
+				return m, nil
+			}
+			h := m.cfg.Hosts[idx]
+			st := m.states[hostKey(h)]
+			st.Host = h
+			st.Status = netcheck.StatusChecking
+			m.states[hostKey(h)] = st
+			return m, checkHostCmd(m.cfg, h)
+		case "a":
+			if len(m.cfg.Hosts) == 0 || m.checkingAll {
+				return m, nil
+			}
+			m.checkingAll = true
+			return m, checkAllCmd(m.cfg)
 		}
-		return m, m.setToast("Copied user "+st.PrimarySession.Username, false)
+
+	case submenuFilter:
+		switch msg.String() {
+		case "t":
+			m.mode = modeFilter
+			m.filterInput.Focus()
+			return m, textinput.Blink
+		case "d":
+			m.domainFilter = (m.domainFilter + 1) % 3
+			m.cursor = 0
+			m.scrollOffset = 0
+			return m, nil
+		case "x":
+			m.filterInput.SetValue("")
+			m.domainFilter = 0
+			m.cursor = 0
+			m.scrollOffset = 0
+			return m, nil
+		}
 	}
 
 	return m, nil
