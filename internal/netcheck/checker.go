@@ -82,12 +82,12 @@ func CheckHost(ctx context.Context, cfg config.Config, host config.HostEntry) Ho
 	return state
 }
 
-// CheckAll checks all hosts concurrently with a bounded worker pool.
-func CheckAll(ctx context.Context, cfg config.Config) []HostState {
+// CheckAllStream checks all hosts concurrently with a bounded worker pool,
+// invoking onResult as each host check completes.
+func CheckAllStream(ctx context.Context, cfg config.Config, onResult func(HostState)) {
 	hosts := cfg.Hosts
-	results := make([]HostState, len(hosts))
 	if len(hosts) == 0 {
-		return results
+		return
 	}
 
 	const maxWorkers = 12
@@ -104,7 +104,10 @@ func CheckAll(ctx context.Context, cfg config.Config) []HostState {
 		go func() {
 			defer wg.Done()
 			for idx := range jobs {
-				results[idx] = CheckHost(ctx, cfg, hosts[idx])
+				res := CheckHost(ctx, cfg, hosts[idx])
+				if onResult != nil {
+					onResult(res)
+				}
 			}
 		}()
 	}
@@ -114,6 +117,29 @@ func CheckAll(ctx context.Context, cfg config.Config) []HostState {
 	}
 	close(jobs)
 	wg.Wait()
+}
+
+// CheckAll checks all hosts concurrently with a bounded worker pool.
+func CheckAll(ctx context.Context, cfg config.Config) []HostState {
+	hosts := cfg.Hosts
+	results := make([]HostState, len(hosts))
+	if len(hosts) == 0 {
+		return results
+	}
+
+	indexByKey := make(map[string]int, len(hosts))
+	for i, h := range hosts {
+		indexByKey[h.FQDN()] = i
+	}
+
+	var mu sync.Mutex
+	CheckAllStream(ctx, cfg, func(res HostState) {
+		mu.Lock()
+		if idx, ok := indexByKey[res.Host.FQDN()]; ok {
+			results[idx] = res
+		}
+		mu.Unlock()
+	})
 
 	return results
 }

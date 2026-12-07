@@ -40,9 +40,12 @@ const (
 	submenuFilter
 )
 
-type allCheckedMsg struct {
-	results []netcheck.HostState
+type checkAllResultMsg struct {
+	result netcheck.HostState
+	ch     <-chan netcheck.HostState
 }
+
+type checkAllDoneMsg struct{}
 
 type hostCheckedMsg struct {
 	result netcheck.HostState
@@ -208,8 +211,24 @@ func checkAllCmd(cfg config.Config) tea.Cmd {
 	copied.Hosts = make([]config.HostEntry, len(cfg.Hosts))
 	copy(copied.Hosts, cfg.Hosts)
 	return func() tea.Msg {
-		results := netcheck.CheckAll(context.Background(), copied)
-		return allCheckedMsg{results: results}
+		ch := make(chan netcheck.HostState, len(copied.Hosts))
+		go func() {
+			defer close(ch)
+			netcheck.CheckAllStream(context.Background(), copied, func(res netcheck.HostState) {
+				ch <- res
+			})
+		}()
+		return waitForCheckResult(ch)()
+	}
+}
+
+func waitForCheckResult(ch <-chan netcheck.HostState) tea.Cmd {
+	return func() tea.Msg {
+		res, ok := <-ch
+		if !ok {
+			return checkAllDoneMsg{}
+		}
+		return checkAllResultMsg{result: res, ch: ch}
 	}
 }
 
@@ -256,12 +275,13 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return m, tea.Batch(cmds...)
 
-	case allCheckedMsg:
+	case checkAllResultMsg:
+		m.states[hostKey(msg.result.Host)] = msg.result
+		return m, waitForCheckResult(msg.ch)
+
+	case checkAllDoneMsg:
 		m.checkingAll = false
 		m.lastRefresh = time.Now()
-		for _, res := range msg.results {
-			m.states[hostKey(res.Host)] = res
-		}
 		return m, nil
 
 	case hostCheckedMsg:
