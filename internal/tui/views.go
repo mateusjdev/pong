@@ -8,6 +8,7 @@ import (
 	"github.com/charmbracelet/lipgloss"
 
 	"mateusjdev/pong/internal/netcheck"
+	"mateusjdev/pong/internal/version"
 )
 
 // View renders the current Bubbletea screen.
@@ -429,7 +430,7 @@ func (m Model) viewImportModal() string {
 
 func (m Model) viewHelpModal() string {
 	help := strings.Join([]string{
-		lipgloss.NewStyle().Bold(true).Foreground(colorSecondary).Render("Keyboard Shortcuts"),
+		lipgloss.NewStyle().Bold(true).Foreground(colorSecondary).Render("Keyboard Shortcuts  ") + mutedStyle.Render(version.Version),
 		"",
 		"  Up/Down, j/k   Move selection",
 		"  a              Add menu (a:Add normal, i:Import)",

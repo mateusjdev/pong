@@ -38,6 +38,8 @@ Project overview and conventions for AI coding assistants working in `mateusjdev
         ├── styles.go                # Lipgloss styles
         ├── actions.go               # launchRDP, copyText, importHostsFromFile
         └── actions_test.go
+    └── version/
+        └── version.go               # Application semantic version constant (Version)
 ```
 
 ## Key Architecture & Conventions
@@ -52,6 +54,9 @@ Project overview and conventions for AI coding assistants working in `mateusjdev
   - `HostStatus` values: `Unknown`, `Checking`, `Offline`, `Free`, `Using`, `Idle`, `Disconnected`, `Error`.
 - **TUI (`internal/tui/`):**
   - `Model` manages `viewMode` (`modeList`, `modeFilter`, `modeAddEdit`, `modeDelete`, `modeSettings`, `modeImport`, `modeHelp`).
+- **Versioning (`internal/version/version.go`):**
+  - `Version` holds the semantic version string (e.g., `v0.1.0`) displayed in the help modal.
+  - **Every code-change iteration must bump the patch version** in `internal/version/version.go` (e.g., `v0.1.0` → `v0.1.1`). Skip bumping for doc-only edits.
 
 ## Common Commands
 
