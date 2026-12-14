@@ -70,13 +70,13 @@ type Model struct {
 	filterInput  textinput.Model
 
 	// Add/Edit modal state
-	editIndex     int // -1 for add, >=0 for edit
-	hostInput     textinput.Model
-	noteInput     textinput.Model
+	editIndex      int // -1 for add, >=0 for edit
+	hostInput      textinput.Model
+	noteInput      textinput.Model
 	domainChoice   int // 0 = Domain[0], 1 = Domain[1], 2 = None/FQDN
 	pingOnlyChoice bool
-	addEditFocus  int // 0 = hostname, 1 = domain, 2 = note
-	modalError    string
+	addEditFocus   int // 0 = hostname, 1 = domain, 2 = note
+	modalError     string
 
 	// Settings modal state
 	dom1Input       textinput.Model

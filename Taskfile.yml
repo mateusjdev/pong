@@ -1,0 +1,71 @@
+version: '3'
+
+vars:
+  BINARY_NAME: pong.exe
+  DIST_DIR: dist
+  GOARCH: '{{.GOARCH | default "amd64"}}'
+  LDFLAGS: '-s -w'
+
+env:
+  GOOS: windows
+  GOARCH: '{{.GOARCH}}'
+
+tasks:
+  default:
+    desc: Build the Windows binary
+    cmds:
+      - task: build
+
+  build:
+    desc: Build pong.exe for Windows into dist/
+    cmds:
+      - go build -ldflags="{{.LDFLAGS}}" -o {{.DIST_DIR}}/{{.BINARY_NAME}} .
+    sources:
+      - '**/*.go'
+      - go.mod
+      - go.sum
+    generates:
+      - '{{.DIST_DIR}}/{{.BINARY_NAME}}'
+
+  run:
+    desc: Build and run pong.exe (Windows only)
+    platforms: [windows]
+    deps: [build]
+    cmds:
+      - '{{.DIST_DIR}}/{{.BINARY_NAME}} {{.CLI_ARGS}}'
+
+  test:
+    desc: Run tests (full suite on Windows; config tests + Windows test compile-check on Linux)
+    cmds:
+      - |
+        {{if eq OS "windows"}}
+        go test ./...
+        {{else}}
+        env -u GOOS -u GOARCH go test ./internal/config
+        go test -exec=true ./...
+        {{end}}
+
+  vet:
+    desc: Run go vet for Windows target
+    cmds:
+      - go vet ./...
+
+  fmt:
+    desc: Format Go source files
+    cmds:
+      - go fmt ./...
+
+  tidy:
+    desc: Tidy Go module dependencies
+    cmds:
+      - go mod tidy
+
+  clean:
+    desc: Remove build artifacts
+    cmds:
+      - |
+        {{if eq OS "windows"}}
+        cmd /c if exist {{.DIST_DIR}} rmdir /s /q {{.DIST_DIR}}
+        {{else}}
+        rm -rf {{.DIST_DIR}}
+        {{end}}
