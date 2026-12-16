@@ -32,6 +32,8 @@ func TestSaveAndLoad(t *testing.T) {
 	cfg.DomainCreds = [2]string{"", "pong-beta"}
 	cfg.Settings.RefreshIntervalSec = 45
 	cfg.Settings.IdleThresholdMin = 10
+	cfg.Settings.SortBy = "domain"
+	cfg.Settings.SortDesc = true
 	cfg.Hosts = []HostEntry{
 		{Hostname: "ws-01", Domain: "alpha.local", Note: "Finance"},
 		{Hostname: "ws-02", Domain: "beta.local"},
@@ -61,7 +63,30 @@ func TestSaveAndLoad(t *testing.T) {
 	if loaded.Settings.RefreshIntervalSec != 45 || loaded.Settings.IdleThresholdMin != 10 {
 		t.Errorf("Settings = %+v, want %+v", loaded.Settings, cfg.Settings)
 	}
+	if loaded.Settings.SortBy != "domain" || !loaded.Settings.SortDesc {
+		t.Errorf("Sort settings = (%q, %v), want (\"domain\", true)", loaded.Settings.SortBy, loaded.Settings.SortDesc)
+	}
 	if len(loaded.Hosts) != 2 || loaded.Hosts[0].FQDN() != "ws-01.alpha.local" {
 		t.Errorf("Hosts = %+v, want 2 hosts", loaded.Hosts)
+	}
+}
+
+func TestLoadSanitizesInvalidSortBy(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.json")
+
+	cfg := DefaultConfig()
+	cfg.Settings.SortBy = "invalid_col"
+	cfg.Settings.SortDesc = true
+	if err := Save(path, cfg); err != nil {
+		t.Fatalf("Save failed: %v", err)
+	}
+
+	loaded, err := Load(path)
+	if err != nil {
+		t.Fatalf("Load failed: %v", err)
+	}
+	if loaded.Settings.SortBy != "" || loaded.Settings.SortDesc {
+		t.Errorf("Sort settings = (%q, %v), want (\"\", false)", loaded.Settings.SortBy, loaded.Settings.SortDesc)
 	}
 }

@@ -32,10 +32,12 @@ func (h HostEntry) FQDN() string {
 
 // Settings holds user-configurable application settings.
 type Settings struct {
-	RefreshIntervalSec int  `json:"refresh_interval_sec"`
-	IdleThresholdMin   int  `json:"idle_threshold_min"`
-	AutoRefresh        bool `json:"auto_refresh"`
-	AutoPingOnStartup  bool `json:"auto_ping_on_startup"`
+	RefreshIntervalSec int    `json:"refresh_interval_sec"`
+	IdleThresholdMin   int    `json:"idle_threshold_min"`
+	AutoRefresh        bool   `json:"auto_refresh"`
+	AutoPingOnStartup  bool   `json:"auto_ping_on_startup"`
+	SortBy             string `json:"sort_by,omitempty"`
+	SortDesc           bool   `json:"sort_desc,omitempty"`
 }
 
 // Config is the root persisted configuration.
@@ -114,6 +116,13 @@ func Load(path string) (Config, error) {
 	}
 	if cfg.Settings.IdleThresholdMin <= 0 {
 		cfg.Settings.IdleThresholdMin = 5
+	}
+	switch strings.ToLower(strings.TrimSpace(cfg.Settings.SortBy)) {
+	case "hostname", "domain", "status", "ping", "user":
+		cfg.Settings.SortBy = strings.ToLower(strings.TrimSpace(cfg.Settings.SortBy))
+	default:
+		cfg.Settings.SortBy = ""
+		cfg.Settings.SortDesc = false
 	}
 	if cfg.Hosts == nil {
 		cfg.Hosts = []HostEntry{}

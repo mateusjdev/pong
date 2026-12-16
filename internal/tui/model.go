@@ -38,6 +38,7 @@ const (
 	submenuConnect
 	submenuPing
 	submenuFilter
+	submenuOrder
 )
 
 type checkAllResultMsg struct {
@@ -277,7 +278,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, tea.Batch(cmds...)
 
 	case checkAllResultMsg:
+		selectedKey := m.selectedHostKey()
 		m.states[hostKey(msg.result.Host)] = msg.result
+		m.restoreSelection(selectedKey)
 		return m, waitForCheckResult(msg.ch)
 
 	case checkAllDoneMsg:
@@ -286,7 +289,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case hostCheckedMsg:
+		selectedKey := m.selectedHostKey()
 		m.states[hostKey(msg.result.Host)] = msg.result
+		m.restoreSelection(selectedKey)
 		return m, nil
 
 	case tea.KeyMsg:
@@ -343,6 +348,9 @@ func (m Model) updateListMode(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	case "/":
 		m.submenu = submenuFilter
+		return m, nil
+	case "o":
+		m.submenu = submenuOrder
 		return m, nil
 	case "p":
 		m.cfg.Settings.AutoRefresh = !m.cfg.Settings.AutoRefresh
@@ -515,9 +523,51 @@ func (m Model) updateSubmenu(msg tea.KeyMsg, filtered []filteredItem) (tea.Model
 			m.scrollOffset = 0
 			return m, nil
 		}
+
+	case submenuOrder:
+		switch msg.String() {
+		case "h":
+			m.applySort(sortHostname)
+			return m, nil
+		case "d":
+			m.applySort(sortDomain)
+			return m, nil
+		case "s":
+			m.applySort(sortStatus)
+			return m, nil
+		case "p":
+			m.applySort(sortPing)
+			return m, nil
+		case "u":
+			m.applySort(sortUser)
+			return m, nil
+		case "x":
+			m.resetSort()
+			return m, nil
+		}
 	}
 
 	return m, nil
+}
+
+func (m *Model) applySort(field string) {
+	if m.cfg.Settings.SortBy == field {
+		m.cfg.Settings.SortDesc = !m.cfg.Settings.SortDesc
+	} else {
+		m.cfg.Settings.SortBy = field
+		m.cfg.Settings.SortDesc = false
+	}
+	m.cursor = 0
+	m.scrollOffset = 0
+	_ = config.Save(m.cfgPath, m.cfg)
+}
+
+func (m *Model) resetSort() {
+	m.cfg.Settings.SortBy = sortNone
+	m.cfg.Settings.SortDesc = false
+	m.cursor = 0
+	m.scrollOffset = 0
+	_ = config.Save(m.cfgPath, m.cfg)
 }
 
 func (m Model) updateFilterMode(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
@@ -925,7 +975,30 @@ func (m Model) filteredHosts() []filteredItem {
 
 		items = append(items, filteredItem{configIdx: i, state: st})
 	}
+	sortItems(items, m.cfg.Settings.SortBy, m.cfg.Settings.SortDesc)
 	return items
+}
+
+func (m Model) selectedHostKey() string {
+	filtered := m.filteredHosts()
+	if len(filtered) == 0 || m.cursor < 0 || m.cursor >= len(filtered) {
+		return ""
+	}
+	return hostKey(filtered[m.cursor].state.Host)
+}
+
+func (m *Model) restoreSelection(key string) {
+	if key == "" {
+		return
+	}
+	filtered := m.filteredHosts()
+	for i, item := range filtered {
+		if hostKey(item.state.Host) == key {
+			m.cursor = i
+			m.ensureCursorVisible(len(filtered))
+			return
+		}
+	}
 }
 
 func (m Model) selectedConfigIndex(filtered []filteredItem) (int, bool) {

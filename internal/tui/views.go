@@ -199,12 +199,32 @@ func clampLine(s string, maxWidth int) string {
 	return ansi.Truncate(s, maxWidth, "…")
 }
 
+func (m Model) columnHeader(label, field string) string {
+	if m.cfg.Settings.SortBy == field {
+		if m.cfg.Settings.SortDesc {
+			return label + " ▼"
+		}
+		return label + " ▲"
+	}
+	if field == sortHostname && m.cfg.Settings.SortBy == sortDomain {
+		return label + " ▲"
+	}
+	return label
+}
+
 func (m Model) viewTable(filtered []filteredItem) string {
 	panelWidth, innerWidth := m.panelDimensions()
 
 	header := fmt.Sprintf(
 		"%-1s %-20s %-18s %-13s %-7s %-16s %-8s %s",
-		"", "HOSTNAME", "DOMAIN", "STATUS", "PING", "USER", "IDLE", "NOTE",
+		"",
+		m.columnHeader("HOSTNAME", sortHostname),
+		m.columnHeader("DOMAIN", sortDomain),
+		m.columnHeader("STATUS", sortStatus),
+		m.columnHeader("PING", sortPing),
+		m.columnHeader("USER", sortUser),
+		"IDLE",
+		"NOTE",
 	)
 	var rows []string
 	rows = append(rows, tableHeaderStyle.Width(innerWidth).Render(clampLine(header, innerWidth)))
@@ -516,13 +536,14 @@ func (m Model) viewHelpModal() string {
 		"  Delete         Delete selected computer",
 		"  r              Ping menu (s:Selected, a:All)",
 		"  /              Filter menu (t:Text, d:Domain, x:Clear)",
+		"  o              Order menu (h:Host, d:Domain, s:Status, p:Ping, u:User, x:Reset)",
 		"  p              Pause / resume auto-refresh",
 		"  s              Settings (AD domains, intervals)",
 		"  q / Ctrl+C     Quit",
 		"",
 		mutedStyle.Render("Press Esc, Enter, or ? to close"),
 	}, "\n")
-	return modalStyle.Width(66).Render(help)
+	return modalStyle.Width(86).Render(help)
 }
 
 func (m Model) viewFooter() string {
@@ -539,8 +560,10 @@ func (m Model) viewFooter() string {
 		return "Ping >  s:Selected  a:All  esc:Back"
 	case submenuFilter:
 		return "Filter >  t:Text  d:Domain  x:Clear  esc:Back"
+	case submenuOrder:
+		return "Order >  h:Hostname  d:Domain  s:Status  p:Ping  u:User  x:Reset  esc:Back"
 	default:
-		return "a:Add  e:Edit  c:Copy  m:Connect  r:Ping  /:Filter  s:Settings  ?:Help  q:Quit"
+		return "a:Add  e:Edit  c:Copy  m:Connect  r:Ping  /:Filter  o:Order  s:Settings  ?:Help  q:Quit"
 	}
 }
 
