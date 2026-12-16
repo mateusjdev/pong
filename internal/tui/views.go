@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/charmbracelet/lipgloss"
+	"github.com/charmbracelet/x/ansi"
 
 	"mateusjdev/pong/internal/netcheck"
 	"mateusjdev/pong/internal/version"
@@ -86,7 +87,29 @@ func (m Model) viewMain() string {
 
 	b.WriteString(footerStyle.Render(m.viewFooter()))
 
-	return b.String()
+	out := b.String()
+	if m.width > 0 || m.height > 0 {
+		lines := strings.Split(out, "\n")
+		if m.width > 0 {
+			maxLineWidth := m.width - 1
+			if maxLineWidth < 1 {
+				maxLineWidth = 1
+			}
+			for i := range lines {
+				lines[i] = clampLine(lines[i], maxLineWidth)
+			}
+		}
+		if m.height > 0 {
+			for len(lines) < m.height {
+				lines = append(lines, "")
+			}
+			if len(lines) > m.height {
+				lines = lines[:m.height]
+			}
+		}
+		out = strings.Join(lines, "\n")
+	}
+	return out
 }
 
 func (m Model) viewSummaryBar() string {
@@ -129,24 +152,48 @@ func (m Model) viewSummaryBar() string {
 	return subHeaderStyle.Render(summary)
 }
 
-func (m Model) viewTable(filtered []filteredItem) string {
-	panelWidth := m.width - 2
-	if panelWidth < 76 {
+func (m Model) panelDimensions() (panelWidth, innerWidth int) {
+	if m.width <= 0 {
 		panelWidth = 76
+	} else {
+		// Leave 1 column margin (border adds 2, so total <= m.width - 1) to avoid ConPTY right-edge wrap.
+		panelWidth = m.width - 3
 	}
+	if panelWidth < 6 {
+		panelWidth = 6
+	}
+	innerWidth = panelWidth - 4
+	return panelWidth, innerWidth
+}
+
+func clampLine(s string, maxWidth int) string {
+	if maxWidth <= 0 {
+		return ""
+	}
+	if lipgloss.Width(s) <= maxWidth {
+		return s
+	}
+	if maxWidth == 1 {
+		return ansi.Truncate(s, 1, "")
+	}
+	return ansi.Truncate(s, maxWidth, "…")
+}
+
+func (m Model) viewTable(filtered []filteredItem) string {
+	panelWidth, innerWidth := m.panelDimensions()
 
 	header := fmt.Sprintf(
 		"%-1s %-20s %-18s %-13s %-7s %-16s %-8s %s",
 		"", "HOSTNAME", "DOMAIN", "STATUS", "PING", "USER", "IDLE", "NOTE",
 	)
 	var rows []string
-	rows = append(rows, tableHeaderStyle.Width(panelWidth-4).Render(header))
+	rows = append(rows, tableHeaderStyle.Width(innerWidth).Render(clampLine(header, innerWidth)))
 
 	if len(filtered) == 0 {
 		if len(m.cfg.Hosts) == 0 {
-			rows = append(rows, mutedStyle.Render("  No computers added yet. Press 'a' to add one or 'i' to bulk import."))
+			rows = append(rows, mutedStyle.Render(clampLine("  No computers added yet. Press 'a' to add one or 'i' to bulk import.", innerWidth)))
 		} else {
-			rows = append(rows, mutedStyle.Render("  No computers match the current filter."))
+			rows = append(rows, mutedStyle.Render(clampLine("  No computers match the current filter.", innerWidth)))
 		}
 		return panelStyle.Width(panelWidth).Render(strings.Join(rows, "\n"))
 	}
@@ -208,84 +255,93 @@ func (m Model) viewTable(filtered []filteredItem) string {
 		)
 
 		if i == m.cursor {
-			rows = append(rows, selectedRowStyle.Width(panelWidth-4).Render("> "+line))
+			rows = append(rows, selectedRowStyle.Width(innerWidth).Render(clampLine("> "+line, innerWidth)))
 		} else {
-			rows = append(rows, normalRowStyle.Render("  "+line))
+			rows = append(rows, normalRowStyle.Render(clampLine("  "+line, innerWidth)))
 		}
 	}
 
 	return panelStyle.Width(panelWidth).Render(strings.Join(rows, "\n"))
 }
 
+const detailContentLines = 6
+
 func (m Model) viewDetailPane(filtered []filteredItem) string {
-	panelWidth := m.width - 2
-	if panelWidth < 76 {
-		panelWidth = 76
-	}
+	panelWidth, innerWidth := m.panelDimensions()
 
-	if len(filtered) == 0 || m.cursor < 0 || m.cursor >= len(filtered) {
-		return panelStyle.Width(panelWidth).Render(mutedStyle.Render("Select a computer to view session details."))
-	}
-
-	st := filtered[m.cursor].state
 	var lines []string
-
-	ipStr := "-"
-	if st.Ping.IP != "" {
-		ipStr = st.Ping.IP
-	}
-	checkedStr := "-"
-	if !st.LastChecked.IsZero() {
-		checkedStr = st.LastChecked.Format("15:04:05")
-	}
-
-	credStr := "(current user)"
-	if st.CredUsed != "" {
-		credStr = st.CredUsed
-	}
-
-	lines = append(lines, fmt.Sprintf(
-		"Selected: %s   IP: %s   Status: %s   Cred: %s   Checked: %s",
-		lipgloss.NewStyle().Bold(true).Render(st.Host.FQDN()),
-		ipStr,
-		statusBadge(st.Status),
-		credStr,
-		checkedStr,
-	))
-
-	if st.QueryError != "" {
-		lines = append(lines, errorTextStyle.Render("Query Error: "+st.QueryError))
-	} else if len(st.Sessions) == 0 {
-		if st.Ping.Alive {
-			lines = append(lines, mutedStyle.Render("Sessions: No users logged in."))
-		} else {
-			lines = append(lines, mutedStyle.Render("Sessions: Host is unreachable / offline."))
-		}
+	if len(filtered) == 0 || m.cursor < 0 || m.cursor >= len(filtered) {
+		lines = append(lines, mutedStyle.Render("Select a computer to view session details."))
 	} else {
-		lines = append(lines, fmt.Sprintf(
-			"%-18s %-14s %-4s %-12s %-10s %s",
-			"USERNAME", "SESSION", "ID", "STATE", "IDLE", "LOGON TIME",
-		))
-		maxShow := 3
-		for i, s := range st.Sessions {
-			if i >= maxShow {
-				lines = append(lines, mutedStyle.Render(fmt.Sprintf("... and %d more session(s)", len(st.Sessions)-maxShow)))
-				break
-			}
-			sessName := s.SessionName
-			if sessName == "" {
-				sessName = "-"
-			}
-			lines = append(lines, fmt.Sprintf(
-				"%-18s %-14s %-4d %-12s %-10s %s",
-				truncate(s.Username, 18),
-				truncate(sessName, 14),
-				s.ID,
-				truncate(s.State, 12),
-				truncate(s.IdleTimeRaw, 10),
-				s.LogonTime,
-			))
+		st := filtered[m.cursor].state
+
+		ipStr := "-"
+		if st.Ping.IP != "" {
+			ipStr = st.Ping.IP
 		}
+		checkedStr := "-"
+		if !st.LastChecked.IsZero() {
+			checkedStr = st.LastChecked.Format("15:04:05")
+		}
+
+		credStr := "(current user)"
+		if st.CredUsed != "" {
+			credStr = st.CredUsed
+		}
+
+		lines = append(lines, fmt.Sprintf(
+			"Selected: %s   IP: %s   Status: %s   Cred: %s   Checked: %s",
+			lipgloss.NewStyle().Bold(true).Render(st.Host.FQDN()),
+			ipStr,
+			statusBadge(st.Status),
+			credStr,
+			checkedStr,
+		))
+
+		if st.QueryError != "" {
+			lines = append(lines, errorTextStyle.Render("Query Error: "+st.QueryError))
+		} else if len(st.Sessions) == 0 {
+			if st.Ping.Alive {
+				lines = append(lines, mutedStyle.Render("Sessions: No users logged in."))
+			} else {
+				lines = append(lines, mutedStyle.Render("Sessions: Host is unreachable / offline."))
+			}
+		} else {
+			lines = append(lines, fmt.Sprintf(
+				"%-18s %-14s %-4s %-12s %-10s %s",
+				"USERNAME", "SESSION", "ID", "STATE", "IDLE", "LOGON TIME",
+			))
+			maxShow := 3
+			for i, s := range st.Sessions {
+				if i >= maxShow {
+					lines = append(lines, mutedStyle.Render(fmt.Sprintf("... and %d more session(s)", len(st.Sessions)-maxShow)))
+					break
+				}
+				sessName := s.SessionName
+				if sessName == "" {
+					sessName = "-"
+				}
+				lines = append(lines, fmt.Sprintf(
+					"%-18s %-14s %-4d %-12s %-10s %s",
+					truncate(s.Username, 18),
+					truncate(sessName, 14),
+					s.ID,
+					truncate(s.State, 12),
+					truncate(s.IdleTimeRaw, 10),
+					s.LogonTime,
+				))
+			}
+		}
+	}
+
+	for len(lines) < detailContentLines {
+		lines = append(lines, "")
+	}
+	if len(lines) > detailContentLines {
+		lines = lines[:detailContentLines]
+	}
+	for i := range lines {
+		lines[i] = clampLine(lines[i], innerWidth)
 	}
 
 	return panelStyle.Width(panelWidth).Render(strings.Join(lines, "\n"))

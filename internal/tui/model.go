@@ -252,6 +252,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.WindowSizeMsg:
 		m.width = msg.Width
 		m.height = msg.Height
+		m.ensureCursorVisible(len(m.filteredHosts()))
 		return m, nil
 
 	case spinner.TickMsg:
@@ -950,10 +951,17 @@ func (m *Model) ensureCursorVisible(total int) {
 }
 
 func (m Model) tableVisibleRows() int {
-	// Reserve lines for header, summary, detail pane, footer
-	avail := m.height - 16
-	if avail < 5 {
-		return 5
+	// Non-table chrome: header (1) + summary (1) + table borders/header (4) + detail pane (8) + footer (1) + bottom margin (1) = 16
+	overhead := 16
+	if m.mode == modeFilter {
+		overhead++
+	}
+	if m.toastMsg != "" {
+		overhead++
+	}
+	avail := m.height - overhead
+	if avail < 1 {
+		return 1
 	}
 	return avail
 }
