@@ -37,7 +37,7 @@ func QueryUser(ctx context.Context, target string, cred *WinCredential) ([]UserS
 		cmd := exec.CommandContext(ctx, "query", "user", "/server:"+target)
 		outBytes, err = cmd.CombinedOutput()
 	}
-	out := strings.TrimSpace(string(outBytes))
+	out := strings.TrimSpace(decodeOEM(outBytes))
 
 	if isNoUserMessage(out) {
 		return nil, nil

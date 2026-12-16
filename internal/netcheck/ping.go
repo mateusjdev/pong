@@ -31,7 +31,7 @@ func PingHost(ctx context.Context, target string) PingResult {
 
 	cmd := exec.CommandContext(ctx, "ping", "-n", "1", "-w", "1500", target)
 	outBytes, err := cmd.CombinedOutput()
-	out := string(outBytes)
+	out := decodeOEM(outBytes)
 
 	res := ParsePingOutput(out)
 	if err != nil && !res.Alive {

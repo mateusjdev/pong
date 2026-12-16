@@ -166,10 +166,30 @@ func (m Model) panelDimensions() (panelWidth, innerWidth int) {
 	return panelWidth, innerWidth
 }
 
+func sanitizeLine(s string) string {
+	s = strings.ToValidUTF8(s, "\uFFFD")
+	var b strings.Builder
+	b.Grow(len(s))
+	for _, r := range s {
+		switch {
+		case r == '\x1b':
+			b.WriteRune(r)
+		case r == '\t':
+			b.WriteByte(' ')
+		case r < 0x20 || r == 0x7f || (r >= 0x80 && r <= 0x9f):
+			// Drop control characters that could move the cursor or desync width.
+		default:
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
+}
+
 func clampLine(s string, maxWidth int) string {
 	if maxWidth <= 0 {
 		return ""
 	}
+	s = sanitizeLine(s)
 	if lipgloss.Width(s) <= maxWidth {
 		return s
 	}
