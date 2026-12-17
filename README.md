@@ -4,7 +4,7 @@ Monitor de computadores em rede / Active Directory com interface de terminal (TU
 
 > **Windows apenas:** o `pong` depende de utilitários e APIs nativas do Windows (`ping`, `query user`, `mstsc` e Windows Credential Manager) e foi projetado exclusivamente para execução no Windows.
 
----
+![Screenshot](docs/images/screenshot.png)
 
 ## Objetivo
 
@@ -22,9 +22,7 @@ Facilitar o acompanhamento rápido da disponibilidade e do uso de estações de 
   - Cadastro, edição, remoção e **importação em massa** de hosts (`.txt` / `.csv`).
   - Atualização automática configurável (com pausa/retomada) e menu de ajuda integrado (tecla `?`).
 
----
-
-## Status dos hosts
+### Status dos hosts
 
 | Status | Significado |
 | --- | --- |
@@ -38,7 +36,9 @@ Facilitar o acompanhamento rápido da disponibilidade e do uso de estações de 
 | **Unknown** | Host ainda não verificado. |
 | **Error** | Host respondeu ao ping, mas houve erro ao resolver credenciais ou consultar sessões (`query user`). |
 
----
+## Roadmap
+
+Lista de possíveis implementações: [ROADMAP](ROADMAP.md)
 
 ## Como executar (Windows)
 
@@ -106,8 +106,6 @@ go build -o dist\pong.exe .
 .\dist\pong.exe
 ```
 
----
-
 ## Taskfile
 
 O projeto já inclui um [`Taskfile.yml`](Taskfile.yml) configurado para build Windows (`GOOS=windows`, `GOARCH=amd64` por padrão, com `-ldflags="-s -w"`).
@@ -127,8 +125,6 @@ Para compilar para outra arquitetura Windows (ex.: `arm64`):
 ```powershell
 task build GOARCH=arm64
 ```
-
----
 
 ## Configuração (`config.json`) e Importação em massa
 
@@ -179,8 +175,6 @@ Na TUI, acesse **Add → Import** (`a` depois `i`) e informe o caminho de um arq
   - `hostname` *(usa o domínio padrão escolhido no modal, exceto se já for um FQDN com ponto)*
   - `hostname,domain`
   - `hostname,domain,note`
-
----
 
 ## Credenciais multi-domínio (Windows Credential Manager)
 

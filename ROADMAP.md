@@ -14,12 +14,10 @@ Adicionar hosts individualmente demora muito tempo mesmo com ferramentas de impo
 
 Em ambientes que utilizam DHCP, a consulta DNS por hostname pode retornar um IP que está atualmente sendo utilizado por outro host.
 
-<!--
+### Lista de domínios configuráveis
 
-## Fora do escopo
+Permitir adicionar maquinas caso haja mais de 2 domínios diferentes na rede.
 
-### Incrementar quantidade de Dóminios configuraveis
+### Permitir adicionar credenciais individuais
 
-Permitir adicionar maquinas caso haja mais de 2 dominios difererentes na rede.
-
--->
+Hosts que não tem domínio configurado (Workgroup) possuem credenciais individuais.
