@@ -3,6 +3,7 @@ package tui
 import (
 	"bufio"
 	"fmt"
+	"net/netip"
 	"os"
 	"os/exec"
 	"strings"
@@ -12,9 +13,26 @@ import (
 	"mateusjdev/pong/internal/config"
 )
 
+// formatRDPTarget formats a target host or IP for mstsc /v:<target>.
+// Bare IPv6 literals (including link-local zone IDs) are wrapped in brackets.
+func formatRDPTarget(target string) string {
+	target = strings.TrimSpace(target)
+	if target == "" {
+		return ""
+	}
+	if strings.HasPrefix(target, "[") && strings.HasSuffix(target, "]") {
+		return target
+	}
+	if addr, err := netip.ParseAddr(target); err == nil && addr.Is6() {
+		return "[" + target + "]"
+	}
+	return target
+}
+
 // launchRDP starts mstsc.exe for the given target host.
 func launchRDP(target string) error {
-	if strings.TrimSpace(target) == "" {
+	target = formatRDPTarget(target)
+	if target == "" {
 		return fmt.Errorf("empty target")
 	}
 	cmd := exec.Command("mstsc", "/v:"+target)
@@ -67,12 +85,18 @@ func importHostsFromFile(path string, defaultDomain string) ([]config.HostEntry,
 		if host == "" {
 			continue
 		}
+		if strings.HasPrefix(host, "[") && strings.HasSuffix(host, "]") {
+			inner := host[1 : len(host)-1]
+			if config.IsIPv6Literal(inner) {
+				host = inner
+			}
+		}
 
 		domain := defaultDomain
 		if len(parts) > 1 && strings.TrimSpace(parts[1]) != "" {
 			domain = strings.TrimSpace(parts[1])
-		} else if strings.Contains(host, ".") {
-			// If FQDN was provided without a domain column, keep domain empty so FQDN() uses it directly
+		} else if strings.Contains(host, ".") || config.IsIPv6Literal(host) {
+			// If FQDN or IPv6 literal was provided without a domain column, keep domain empty so FQDN() uses it directly
 			domain = ""
 		}
 

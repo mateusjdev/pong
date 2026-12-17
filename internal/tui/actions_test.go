@@ -15,6 +15,9 @@ pc01
 pc02,domain2.local,Accounting
 pc03.custom.local
 pc04;domain1.local;Reception
+::1
+2001:db8::1
+[fe80::1%12]
 `
 	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
 		t.Fatalf("write temp file: %v", err)
@@ -24,8 +27,8 @@ pc04;domain1.local;Reception
 	if err != nil {
 		t.Fatalf("importHostsFromFile failed: %v", err)
 	}
-	if len(entries) != 4 {
-		t.Fatalf("got %d entries, want 4", len(entries))
+	if len(entries) != 7 {
+		t.Fatalf("got %d entries, want 7", len(entries))
 	}
 	if entries[0].FQDN() != "pc01.domain1.local" {
 		t.Errorf("entry 0 = %+v", entries[0])
@@ -38,5 +41,35 @@ pc04;domain1.local;Reception
 	}
 	if entries[3].FQDN() != "pc04.domain1.local" || entries[3].Note != "Reception" {
 		t.Errorf("entry 3 = %+v", entries[3])
+	}
+	if entries[4].Hostname != "::1" || entries[4].Domain != "" || entries[4].FQDN() != "::1" {
+		t.Errorf("entry 4 = %+v", entries[4])
+	}
+	if entries[5].Hostname != "2001:db8::1" || entries[5].Domain != "" || entries[5].FQDN() != "2001:db8::1" {
+		t.Errorf("entry 5 = %+v", entries[5])
+	}
+	if entries[6].Hostname != "fe80::1%12" || entries[6].Domain != "" || entries[6].FQDN() != "fe80::1%12" {
+		t.Errorf("entry 6 = %+v", entries[6])
+	}
+}
+
+func TestFormatRDPTarget(t *testing.T) {
+	tests := []struct {
+		in   string
+		want string
+	}{
+		{"pc01.corp.local", "pc01.corp.local"},
+		{"10.20.30.40", "10.20.30.40"},
+		{"::1", "[::1]"},
+		{"2001:db8::1", "[2001:db8::1]"},
+		{"[2001:db8::1]", "[2001:db8::1]"},
+		{"fe80::1%12", "[fe80::1%12]"},
+		{"[fe80::1%12]", "[fe80::1%12]"},
+		{"  ", ""},
+	}
+	for _, tc := range tests {
+		if got := formatRDPTarget(tc.in); got != tc.want {
+			t.Errorf("formatRDPTarget(%q) = %q, want %q", tc.in, got, tc.want)
+		}
 	}
 }

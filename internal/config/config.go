@@ -3,10 +3,22 @@ package config
 import (
 	"encoding/json"
 	"errors"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"strings"
 )
+
+// IsIPv6Literal reports whether s is a valid IPv6 address literal
+// (with optional surrounding brackets and/or link-local zone ID).
+func IsIPv6Literal(s string) bool {
+	s = strings.TrimSpace(s)
+	if strings.HasPrefix(s, "[") && strings.HasSuffix(s, "]") {
+		s = s[1 : len(s)-1]
+	}
+	addr, err := netip.ParseAddr(s)
+	return err == nil && addr.Is6()
+}
 
 // HostEntry represents a managed computer in Active Directory.
 type HostEntry struct {
@@ -17,14 +29,21 @@ type HostEntry struct {
 }
 
 // FQDN returns the fully qualified domain name for the host.
-// If Hostname already contains a dot or Domain is empty, Hostname is returned as-is.
+// If Hostname is an IPv6 literal, already contains a dot/colon, or Domain is empty,
+// Hostname is returned without appending Domain (with outer IPv6 brackets unwrapped).
 func (h HostEntry) FQDN() string {
 	host := strings.TrimSpace(h.Hostname)
 	dom := strings.TrimSpace(h.Domain)
 	if host == "" {
 		return ""
 	}
-	if strings.Contains(host, ".") || dom == "" {
+	if strings.HasPrefix(host, "[") && strings.HasSuffix(host, "]") {
+		inner := host[1 : len(host)-1]
+		if IsIPv6Literal(inner) {
+			return inner
+		}
+	}
+	if IsIPv6Literal(host) || strings.ContainsAny(host, ".:") || dom == "" {
 		return host
 	}
 	return host + "." + dom

@@ -2,6 +2,7 @@ package netcheck
 
 import (
 	"context"
+	"net/netip"
 	"os/exec"
 	"regexp"
 	"strconv"
@@ -18,8 +19,8 @@ type PingResult struct {
 }
 
 var (
-	ipBracketRe = regexp.MustCompile(`\[([0-9a-fA-F.:]+)\]`)
-	ipReplyRe   = regexp.MustCompile(`(?i)(?:from|de)\s+([0-9a-fA-F.:]+)[:\s]`)
+	ipBracketRe = regexp.MustCompile(`\[([0-9a-fA-F.:]+(?:%[^\]]+)?)\]`)
+	ipReplyRe   = regexp.MustCompile(`(?i)(?:from|de)\s+([0-9a-fA-F.:]+?(?:%[^\s:]+)?)(?::\s|\s)`)
 	timeRe      = regexp.MustCompile(`(?i)(?:time|tempo)\s*([=<])\s*(\d+)\s*ms`)
 	ttlRe       = regexp.MustCompile(`(?i)ttl=\d+`)
 )
@@ -28,6 +29,14 @@ var (
 func PingHost(ctx context.Context, target string) PingResult {
 	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
+
+	target = strings.TrimSpace(target)
+	if strings.HasPrefix(target, "[") && strings.HasSuffix(target, "]") {
+		inner := target[1 : len(target)-1]
+		if addr, err := netip.ParseAddr(inner); err == nil && addr.Is6() {
+			target = inner
+		}
+	}
 
 	cmd := exec.CommandContext(ctx, "ping", "-n", "1", "-w", "1500", target)
 	outBytes, err := cmd.CombinedOutput()
@@ -52,12 +61,13 @@ func ParsePingOutput(out string) PingResult {
 		res.IP = m[1]
 	}
 
-	if ttlRe.MatchString(out) {
+	timeMatch := timeRe.FindStringSubmatch(out)
+	if ttlRe.MatchString(out) || len(timeMatch) > 2 {
 		res.Alive = true
-		if m := timeRe.FindStringSubmatch(out); len(m) > 2 {
-			ms, err := strconv.Atoi(m[2])
+		if len(timeMatch) > 2 {
+			ms, err := strconv.Atoi(timeMatch[2])
 			if err == nil {
-				if m[1] == "<" && ms <= 1 {
+				if timeMatch[1] == "<" && ms <= 1 {
 					res.Latency = time.Millisecond
 				} else {
 					res.Latency = time.Duration(ms) * time.Millisecond

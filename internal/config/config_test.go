@@ -14,6 +14,10 @@ func TestHostEntryFQDN(t *testing.T) {
 		{HostEntry{Hostname: "pc01.other.local", Domain: "corp.local"}, "pc01.other.local"},
 		{HostEntry{Hostname: "pc01", Domain: ""}, "pc01"},
 		{HostEntry{Hostname: "  pc02  ", Domain: " ad2.local "}, "pc02.ad2.local"},
+		{HostEntry{Hostname: "::1", Domain: "corp.local"}, "::1"},
+		{HostEntry{Hostname: "2001:db8::1", Domain: "corp.local"}, "2001:db8::1"},
+		{HostEntry{Hostname: "[2001:db8::1]", Domain: "corp.local"}, "2001:db8::1"},
+		{HostEntry{Hostname: "fe80::1%12", Domain: "corp.local"}, "fe80::1%12"},
 	}
 
 	for _, tc := range tests {

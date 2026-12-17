@@ -26,6 +26,41 @@ Resposta de 192.168.10.5: bytes=32 tempo<1ms TTL=128`
 	if resUnreach.Alive {
 		t.Errorf("expected unreachable host to have Alive=false, got %+v", resUnreach)
 	}
+
+	enIPv6 := `Pinging ::1 with 32 bytes of data:
+Reply from ::1: time<1ms`
+	resEN6 := ParsePingOutput(enIPv6)
+	if !resEN6.Alive || resEN6.IP != "::1" || resEN6.Latency != time.Millisecond {
+		t.Errorf("EN IPv6 ping parse = %+v", resEN6)
+	}
+
+	ptIPv6 := `Disparando ::1 com 32 bytes de dados:
+Resposta de ::1: tempo<1ms`
+	resPT6 := ParsePingOutput(ptIPv6)
+	if !resPT6.Alive || resPT6.IP != "::1" || resPT6.Latency != time.Millisecond {
+		t.Errorf("PT IPv6 ping parse = %+v", resPT6)
+	}
+
+	llIPv6 := `Pinging workgroup-pc [fe80::1a2b:3c4d%12] with 32 bytes of data:
+Reply from fe80::1a2b:3c4d%12: time=3ms`
+	resLL6 := ParsePingOutput(llIPv6)
+	if !resLL6.Alive || resLL6.IP != "fe80::1a2b:3c4d%12" || resLL6.Latency != 3*time.Millisecond {
+		t.Errorf("Link-local IPv6 ping parse = %+v", resLL6)
+	}
+
+	llIPv6Literal := `Pinging fe80::1a2b:3c4d%12 with 32 bytes of data:
+Reply from fe80::1a2b:3c4d%12: time=3ms`
+	resLL6Lit := ParsePingOutput(llIPv6Literal)
+	if !resLL6Lit.Alive || resLL6Lit.IP != "fe80::1a2b:3c4d%12" || resLL6Lit.Latency != 3*time.Millisecond {
+		t.Errorf("Link-local IPv6 literal ping parse = %+v", resLL6Lit)
+	}
+
+	failIPv6 := `Pinging 2001:db8::1 with 32 bytes of data:
+Request timed out.`
+	resFail6 := ParsePingOutput(failIPv6)
+	if resFail6.Alive {
+		t.Errorf("expected timed out IPv6 host to have Alive=false, got %+v", resFail6)
+	}
 }
 
 func TestParseQUserOutput(t *testing.T) {
