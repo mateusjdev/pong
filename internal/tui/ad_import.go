@@ -330,6 +330,11 @@ func (m Model) updateADTreeMode(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.adTreeCursor = len(rows) - 1
 	}
 
+	wasPendingG := m.pendingG
+	if wasPendingG {
+		m.clearPendingG()
+	}
+
 	switch msg.String() {
 	case "esc":
 		m.adTree = nil
@@ -356,6 +361,27 @@ func (m Model) updateADTreeMode(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "down", "j":
 		if m.adTreeCursor < len(rows)-1 {
 			m.adTreeCursor++
+			m.ensureADTreeCursorVisible(len(rows))
+		}
+		return m, nil
+	case "g":
+		if wasPendingG {
+			if len(rows) > 0 {
+				m.adTreeCursor = 0
+				m.ensureADTreeCursorVisible(len(rows))
+			}
+			return m, nil
+		}
+		return m, m.startPendingG()
+	case "home":
+		if len(rows) > 0 {
+			m.adTreeCursor = 0
+			m.ensureADTreeCursorVisible(len(rows))
+		}
+		return m, nil
+	case "G", "end":
+		if len(rows) > 0 {
+			m.adTreeCursor = len(rows) - 1
 			m.ensureADTreeCursorVisible(len(rows))
 		}
 		return m, nil

@@ -59,6 +59,12 @@ type tickMsg time.Time
 
 type clearToastMsg struct{}
 
+const pendingGTimeout = time.Second
+
+type clearPendingGMsg struct {
+	seq int
+}
+
 // Model is the root Bubbletea model for the network computer manager.
 type Model struct {
 	cfgPath string
@@ -70,6 +76,8 @@ type Model struct {
 	submenu      footerSubmenu
 	cursor       int
 	scrollOffset int
+	pendingG     bool
+	pendingGSeq  int
 	domainFilter int // 0 = All, 1 = Domain[0], 2 = Domain[1]
 	filterInput  textinput.Model
 
@@ -321,6 +329,20 @@ func clearToastAfter(d time.Duration) tea.Cmd {
 	})
 }
 
+func (m *Model) startPendingG() tea.Cmd {
+	m.pendingG = true
+	m.pendingGSeq++
+	seq := m.pendingGSeq
+	return tea.Tick(pendingGTimeout, func(time.Time) tea.Msg {
+		return clearPendingGMsg{seq: seq}
+	})
+}
+
+func (m *Model) clearPendingG() {
+	m.pendingG = false
+	m.pendingGSeq++
+}
+
 // Update handles messages and user input.
 func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
@@ -342,6 +364,12 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case clearToastMsg:
 		m.toastMsg = ""
 		m.toastIsErr = false
+		return m, nil
+
+	case clearPendingGMsg:
+		if msg.seq == m.pendingGSeq {
+			m.pendingG = false
+		}
 		return m, nil
 
 	case tickMsg:
@@ -423,7 +451,13 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 func (m Model) updateListMode(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	filtered := m.filteredHosts()
 	if m.submenu != submenuNone {
+		m.clearPendingG()
 		return m.updateSubmenu(msg, filtered)
+	}
+
+	wasPendingG := m.pendingG
+	if wasPendingG {
+		m.clearPendingG()
 	}
 
 	switch msg.String() {
@@ -441,6 +475,27 @@ func (m Model) updateListMode(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "down", "j":
 		if m.cursor < len(filtered)-1 {
 			m.cursor++
+			m.ensureCursorVisible(len(filtered))
+		}
+		return m, nil
+	case "g":
+		if wasPendingG {
+			if len(filtered) > 0 {
+				m.cursor = 0
+				m.ensureCursorVisible(len(filtered))
+			}
+			return m, nil
+		}
+		return m, m.startPendingG()
+	case "home":
+		if len(filtered) > 0 {
+			m.cursor = 0
+			m.ensureCursorVisible(len(filtered))
+		}
+		return m, nil
+	case "G", "end":
+		if len(filtered) > 0 {
+			m.cursor = len(filtered) - 1
 			m.ensureCursorVisible(len(filtered))
 		}
 		return m, nil

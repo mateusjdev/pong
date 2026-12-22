@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"fmt"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -179,5 +180,129 @@ func TestADViewsFitDimensions(t *testing.T) {
 				t.Errorf("%dx%d tree line %d width %d > %d: %q", w, h, i, lw, w-1, line)
 			}
 		}
+	}
+}
+
+func TestADTreeTopBottomNavigation(t *testing.T) {
+	records := make([]ad.ComputerRecord, 12)
+	for i := range records {
+		cn := fmt.Sprintf("PC-%02d", i+1)
+		records[i] = ad.ComputerRecord{
+			DN: "CN=" + cn + ",OU=Workstations,DC=corp,DC=local",
+			CN: cn,
+		}
+	}
+
+	// height=12 -> adTreeVisibleRows() = 6; expanding Workstations gives 14 rows (root + OU + 12 computers).
+	m := makeTestModel(100, 12, nil, nil)
+	m.mode = modeADTree
+	m.adTree = ad.BuildTree("corp.local", "DC=corp,DC=local", records, nil)
+	m.adTree.Children[0].Expanded = true
+	m.adTreeDomain = "corp.local"
+	m.adTreeDC = "dc01.corp.local"
+	m.adTreeBaseDN = "DC=corp,DC=local"
+
+	rows := ad.VisibleRows(m.adTree, "")
+	maxRows := m.adTreeVisibleRows()
+	if len(rows) <= maxRows {
+		t.Fatalf("expected scrollable AD tree: len(rows)=%d maxRows=%d", len(rows), maxRows)
+	}
+	lastIdx := len(rows) - 1
+	wantScroll := len(rows) - maxRows
+
+	// G jumps to bottom and scrolls.
+	updated, _ := m.Update(runeKey('G'))
+	m = updated.(Model)
+	if m.adTreeCursor != lastIdx || m.adTreeScroll != wantScroll {
+		t.Fatalf("AD tree G: cursor=%d scroll=%d, want %d/%d", m.adTreeCursor, m.adTreeScroll, lastIdx, wantScroll)
+	}
+
+	// gg jumps to top and scrolls back.
+	updated, cmd := m.Update(runeKey('g'))
+	m = updated.(Model)
+	if !m.pendingG || cmd == nil || m.adTreeCursor != lastIdx {
+		t.Fatalf("AD tree first g: pendingG=%v cmdNil=%v cursor=%d", m.pendingG, cmd == nil, m.adTreeCursor)
+	}
+	updated, _ = m.Update(runeKey('g'))
+	m = updated.(Model)
+	if m.pendingG || m.adTreeCursor != 0 || m.adTreeScroll != 0 {
+		t.Fatalf("AD tree gg: pendingG=%v cursor=%d scroll=%d, want false/0/0", m.pendingG, m.adTreeCursor, m.adTreeScroll)
+	}
+
+	// End and Home jump to bottom and top.
+	updated, _ = m.Update(tea.KeyMsg{Type: tea.KeyEnd})
+	m = updated.(Model)
+	if m.adTreeCursor != lastIdx || m.adTreeScroll != wantScroll {
+		t.Fatalf("AD tree End: cursor=%d scroll=%d, want %d/%d", m.adTreeCursor, m.adTreeScroll, lastIdx, wantScroll)
+	}
+	updated, _ = m.Update(tea.KeyMsg{Type: tea.KeyHome})
+	m = updated.(Model)
+	if m.adTreeCursor != 0 || m.adTreeScroll != 0 {
+		t.Fatalf("AD tree Home: cursor=%d scroll=%d, want 0/0", m.adTreeCursor, m.adTreeScroll)
+	}
+
+	// 'g' followed by 'j' clears pendingG and moves down by 1.
+	updated, _ = m.Update(runeKey('g'))
+	m = updated.(Model)
+	updated, _ = m.Update(runeKey('j'))
+	m = updated.(Model)
+	if m.pendingG || m.adTreeCursor != 1 {
+		t.Fatalf("AD tree g then j: pendingG=%v cursor=%d, want false/1", m.pendingG, m.adTreeCursor)
+	}
+
+	// Matching clearPendingGMsg cancels pendingG in AD tree mode.
+	updated, _ = m.Update(runeKey('g'))
+	m = updated.(Model)
+	updated, _ = m.Update(clearPendingGMsg{seq: m.pendingGSeq})
+	m = updated.(Model)
+	if m.pendingG {
+		t.Fatal("expected clearPendingGMsg to clear pendingG in AD tree mode")
+	}
+
+	// 'g' followed by '/' clears pendingG and enters filter mode where 'g'/'G' type text.
+	updated, _ = m.Update(runeKey('g'))
+	m = updated.(Model)
+	updated, _ = m.Update(runeKey('/'))
+	m = updated.(Model)
+	if m.pendingG || !m.adTreeFilterMode {
+		t.Fatalf("AD tree g then /: pendingG=%v filterMode=%v", m.pendingG, m.adTreeFilterMode)
+	}
+	updated, _ = m.Update(runeKey('g'))
+	m = updated.(Model)
+	updated, _ = m.Update(runeKey('G'))
+	m = updated.(Model)
+	if m.pendingG || m.adTreeFilterInput.Value() != "gG" {
+		t.Fatalf("AD tree filter typing: pendingG=%v value=%q, want false/\"gG\"", m.pendingG, m.adTreeFilterInput.Value())
+	}
+	// Exit filter mode.
+	updated, _ = m.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	m = updated.(Model)
+
+	// AD tree footer must not mention gg/Home/End.
+	treeView := m.viewADTree()
+	treeLines := strings.Split(treeView, "\n")
+	footerLine := treeLines[len(treeLines)-1]
+	for _, forbidden := range []string{"gg", "Home", "End"} {
+		if strings.Contains(footerLine, forbidden) {
+			t.Errorf("AD tree footer must not mention %q: %q", forbidden, footerLine)
+		}
+	}
+
+	// Leaving AD tree with 'b' or 'esc' clears pendingG.
+	updated, _ = m.Update(runeKey('g'))
+	m = updated.(Model)
+	updated, _ = m.Update(runeKey('b'))
+	m = updated.(Model)
+	if m.pendingG || m.mode != modeADConnect {
+		t.Fatalf("AD tree g then b: pendingG=%v mode=%v, want false/modeADConnect", m.pendingG, m.mode)
+	}
+
+	m.mode = modeADTree
+	updated, _ = m.Update(runeKey('g'))
+	m = updated.(Model)
+	updated, _ = m.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	m = updated.(Model)
+	if m.pendingG || m.mode != modeList {
+		t.Fatalf("AD tree g then esc: pendingG=%v mode=%v, want false/modeList", m.pendingG, m.mode)
 	}
 }
