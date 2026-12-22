@@ -12,6 +12,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 
+	"mateusjdev/pong/internal/ad"
 	"mateusjdev/pong/internal/config"
 	"mateusjdev/pong/internal/netcheck"
 )
@@ -25,6 +26,8 @@ const (
 	modeDelete
 	modeSettings
 	modeImport
+	modeADConnect
+	modeADTree
 	modeHelp
 )
 
@@ -97,9 +100,34 @@ type Model struct {
 	importDomain    int // 0 = Domain[0], 1 = Domain[1]
 	importFocus     int // 0 = path, 1 = domain
 
-	checkingAll bool
-	lastRefresh time.Time
-	spinner     spinner.Model
+	// Active Directory connect modal state
+	adDomainIdx    int
+	adDCInput      textinput.Model
+	adProtocol     ad.Protocol
+	adSkipTLS      bool
+	adCredResolved *netcheck.WinCredential
+	adCredErr      string
+	adUserInput    textinput.Model
+	adPassInput    textinput.Model
+	adConnectFocus int // 0=domain, 1=dc, 2=protocol, 3=skipTLS, 4=user, 5=pass
+	adLoading      bool
+	adCancel       context.CancelFunc
+
+	// Active Directory tree browser state
+	adTree            *ad.TreeNode
+	adTreeDC          string
+	adTreeIP          string
+	adTreeBaseDN      string
+	adTreeDomain      string
+	adTreeCursor      int
+	adTreeScroll      int
+	adTreeFilterMode  bool
+	adTreeFilterInput textinput.Model
+
+	checkingAll      bool
+	checkingImported int
+	lastRefresh      time.Time
+	spinner          spinner.Model
 
 	toastMsg   string
 	toastIsErr bool
@@ -170,6 +198,27 @@ func NewModel(cfgPath string, cfg config.Config) Model {
 	imp.Placeholder = `C:\path\to\hosts.csv`
 	imp.CharLimit = 260
 
+	adDC := textinput.New()
+	adDC.Placeholder = "auto (DNS SRV)"
+	adDC.CharLimit = 128
+	adDC.Width = 42
+
+	adUser := textinput.New()
+	adUser.Placeholder = `DOMAIN\user or user@domain.local`
+	adUser.CharLimit = 128
+	adUser.Width = 42
+
+	adPass := textinput.New()
+	adPass.Placeholder = "temporary password (not saved)"
+	adPass.CharLimit = 128
+	adPass.Width = 42
+	adPass.EchoMode = textinput.EchoPassword
+	adPass.EchoCharacter = '*'
+
+	adFilter := textinput.New()
+	adFilter.Placeholder = "filter by OU or hostname..."
+	adFilter.CharLimit = 64
+
 	states := make(map[string]netcheck.HostState, len(cfg.Hosts))
 	for _, h := range cfg.Hosts {
 		states[hostKey(h)] = netcheck.HostState{
@@ -179,25 +228,30 @@ func NewModel(cfgPath string, cfg config.Config) Model {
 	}
 
 	return Model{
-		cfgPath:         cfgPath,
-		cfg:             cfg,
-		states:          states,
-		mode:            modeList,
-		filterInput:     fi,
-		hostInput:       hi,
-		noteInput:       ni,
-		dom1Input:       d1,
-		dom1DNSInput:    ddns1,
-		dom1CredInput:   dc1,
-		dom2Input:       d2,
-		dom2DNSInput:    ddns2,
-		dom2CredInput:   dc2,
-		refreshInput:    ri,
-		idleInput:       ii,
-		importPathInput: imp,
-		spinner:         sp,
-		width:           100,
-		height:          30,
+		cfgPath:           cfgPath,
+		cfg:               cfg,
+		states:            states,
+		mode:              modeList,
+		filterInput:       fi,
+		hostInput:         hi,
+		noteInput:         ni,
+		dom1Input:         d1,
+		dom1DNSInput:      ddns1,
+		dom1CredInput:     dc1,
+		dom2Input:         d2,
+		dom2DNSInput:      ddns2,
+		dom2CredInput:     dc2,
+		refreshInput:      ri,
+		idleInput:         ii,
+		importPathInput:   imp,
+		adDCInput:         adDC,
+		adProtocol:        ad.ProtocolLDAPS,
+		adUserInput:       adUser,
+		adPassInput:       adPass,
+		adTreeFilterInput: adFilter,
+		spinner:           sp,
+		width:             100,
+		height:            30,
 	}
 }
 
@@ -274,6 +328,10 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.width = msg.Width
 		m.height = msg.Height
 		m.ensureCursorVisible(len(m.filteredHosts()))
+		if m.mode == modeADTree && m.adTree != nil {
+			rows := ad.VisibleRows(m.adTree, m.adTreeFilterInput.Value())
+			m.ensureADTreeCursorVisible(len(rows))
+		}
 		return m, nil
 
 	case spinner.TickMsg:
@@ -308,6 +366,22 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.lastRefresh = time.Now()
 		return m, nil
 
+	case checkHostsResultMsg:
+		selectedKey := m.selectedHostKey()
+		m.states[hostKey(msg.result.Host)] = msg.result
+		m.restoreSelection(selectedKey)
+		return m, waitForCheckHostsResult(msg.ch)
+
+	case checkHostsDoneMsg:
+		if m.checkingImported > 0 {
+			m.checkingImported--
+		}
+		m.lastRefresh = time.Now()
+		return m, nil
+
+	case adTreeLoadedMsg:
+		return m.handleADTreeLoaded(msg)
+
 	case hostCheckedMsg:
 		selectedKey := m.selectedHostKey()
 		m.states[hostKey(msg.result.Host)] = msg.result
@@ -331,6 +405,10 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m.updateSettingsMode(msg)
 		case modeImport:
 			return m.updateImportMode(msg)
+		case modeADConnect:
+			return m.updateADConnectMode(msg)
+		case modeADTree:
+			return m.updateADTreeMode(msg)
 		case modeHelp:
 			if msg.String() == "esc" || msg.String() == "?" || msg.String() == "enter" || msg.String() == "q" {
 				m.mode = modeList
@@ -470,6 +548,9 @@ func (m Model) updateSubmenu(msg tea.KeyMsg, filtered []filteredItem) (tea.Model
 			return m, textinput.Blink
 		case "i":
 			m.openImportModal()
+			return m, textinput.Blink
+		case "d":
+			m.openADConnectModal()
 			return m, textinput.Blink
 		}
 

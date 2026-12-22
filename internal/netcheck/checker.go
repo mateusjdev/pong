@@ -131,10 +131,15 @@ func CheckHost(ctx context.Context, cfg config.Config, host config.HostEntry) Ho
 	return state
 }
 
-// CheckAllStream checks all hosts concurrently with a bounded worker pool,
+// CheckAllStream checks all hosts in cfg.Hosts concurrently with a bounded worker pool,
 // invoking onResult as each host check completes.
 func CheckAllStream(ctx context.Context, cfg config.Config, onResult func(HostState)) {
-	hosts := cfg.Hosts
+	CheckHostsStream(ctx, cfg, cfg.Hosts, onResult)
+}
+
+// CheckHostsStream checks the given slice of hosts concurrently with a bounded worker pool,
+// invoking onResult as each host check completes.
+func CheckHostsStream(ctx context.Context, cfg config.Config, hosts []config.HostEntry, onResult func(HostState)) {
 	if len(hosts) == 0 {
 		return
 	}

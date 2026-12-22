@@ -23,6 +23,10 @@ func (m Model) View() string {
 		return m.renderCentered(m.viewSettingsModal())
 	case modeImport:
 		return m.renderCentered(m.viewImportModal())
+	case modeADConnect:
+		return m.renderCentered(m.viewADConnectModal())
+	case modeADTree:
+		return m.viewADTree()
 	case modeHelp:
 		return m.renderCentered(m.viewHelpModal())
 	default:
@@ -56,7 +60,7 @@ func (m Model) viewMain() string {
 		lastStr = "Updated " + m.lastRefresh.Format("15:04:05")
 	}
 	checkingStr := ""
-	if m.checkingAll {
+	if m.checkingAll || m.checkingImported > 0 {
 		checkingStr = "  " + m.spinner.View() + " Checking..."
 	}
 	b.WriteString(title + subHeaderStyle.Render(fmt.Sprintf("%s  |  %s%s", autoStr, lastStr, checkingStr)))
@@ -87,29 +91,32 @@ func (m Model) viewMain() string {
 
 	b.WriteString(footerStyle.Render(m.viewFooter()))
 
-	out := b.String()
-	if m.width > 0 || m.height > 0 {
-		lines := strings.Split(out, "\n")
-		if m.width > 0 {
-			maxLineWidth := m.width - 1
-			if maxLineWidth < 1 {
-				maxLineWidth = 1
-			}
-			for i := range lines {
-				lines[i] = clampLine(lines[i], maxLineWidth)
-			}
-		}
-		if m.height > 0 {
-			for len(lines) < m.height {
-				lines = append(lines, "")
-			}
-			if len(lines) > m.height {
-				lines = lines[:m.height]
-			}
-		}
-		out = strings.Join(lines, "\n")
+	return clampScreen(b.String(), m.width, m.height)
+}
+
+func clampScreen(out string, width, height int) string {
+	if width <= 0 && height <= 0 {
+		return out
 	}
-	return out
+	lines := strings.Split(out, "\n")
+	if width > 0 {
+		maxLineWidth := width - 1
+		if maxLineWidth < 1 {
+			maxLineWidth = 1
+		}
+		for i := range lines {
+			lines[i] = clampLine(lines[i], maxLineWidth)
+		}
+	}
+	if height > 0 {
+		for len(lines) < height {
+			lines = append(lines, "")
+		}
+		if len(lines) > height {
+			lines = lines[:height]
+		}
+	}
+	return strings.Join(lines, "\n")
 }
 
 func (m Model) viewSummaryBar() string {
@@ -550,7 +557,7 @@ func (m Model) viewHelpModal() string {
 		lipgloss.NewStyle().Bold(true).Foreground(colorSecondary).Render("Keyboard Shortcuts  ") + mutedStyle.Render(version.Version),
 		"",
 		"  Up/Down, j/k   Move selection",
-		"  a              Add menu (a:Add normal, i:Import)",
+		"  a              Add menu (a:Add normal, i:Import file, d:Import AD)",
 		"  e              Edit menu (c:Change, r:Remove)",
 		"  c              Copy menu (i:IP, h:Hostname, u:User)",
 		"  m              Connect menu (r:RDP)",
@@ -572,7 +579,7 @@ func (m Model) viewFooter() string {
 	case submenuCopy:
 		return "Copy >  i:IP  h:Hostname  u:User  esc:Back"
 	case submenuAdd:
-		return "Add >  a:Add normal  i:Import  esc:Back"
+		return "Add >  a:Add normal  i:Import file  d:Import AD  esc:Back"
 	case submenuEdit:
 		return "Edit >  c:Change  r:Remove  esc:Back"
 	case submenuConnect:

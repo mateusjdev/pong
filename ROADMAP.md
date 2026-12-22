@@ -2,10 +2,6 @@
 
 ## Escopo
 
-### Importar arvore do Active Directory
-
-Adicionar hosts individualmente demora muito tempo mesmo com ferramentas de importação txt/csv.
-
 ### Autenticar hostname das maquinas
 
 Em ambientes que utilizam DHCP, a consulta DNS por hostname pode retornar um IP que está atualmente sendo utilizado por outro host.

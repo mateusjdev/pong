@@ -325,3 +325,102 @@ func TestResolveHostWithPort(t *testing.T) {
 		}
 	}
 }
+
+func encodeDNSName(name string) []byte {
+	var out []byte
+	for _, label := range strings.Split(strings.TrimSuffix(name, "."), ".") {
+		if label == "" {
+			continue
+		}
+		out = append(out, byte(len(label)))
+		out = append(out, label...)
+	}
+	out = append(out, 0)
+	return out
+}
+
+func startMockSRVServer(t *testing.T, records []*net.SRV) (host string, port string) {
+	t.Helper()
+	pc, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen mock SRV DNS: %v", err)
+	}
+	t.Cleanup(func() { _ = pc.Close() })
+
+	go func() {
+		buf := make([]byte, 512)
+		for {
+			n, addr, rErr := pc.ReadFrom(buf)
+			if rErr != nil {
+				return
+			}
+			if n < 17 {
+				continue
+			}
+			req := buf[:n]
+			qEnd := 12
+			for qEnd < n && req[qEnd] != 0 {
+				qEnd += int(req[qEnd]) + 1
+			}
+			if qEnd+5 > n {
+				continue
+			}
+			qType := binary.BigEndian.Uint16(req[qEnd+1 : qEnd+3])
+			qEnd += 5
+
+			var answers []byte
+			var anCount uint16
+			if qType == 33 { // SRV
+				for _, r := range records {
+					target := encodeDNSName(r.Target)
+					rdlen := 6 + len(target)
+					answers = append(answers, 0xC0, 0x0C, 0x00, 0x21, 0x00, 0x01, 0x00, 0x00, 0x00, 0x3C)
+					answers = append(answers, byte(rdlen>>8), byte(rdlen))
+					answers = append(answers, byte(r.Priority>>8), byte(r.Priority))
+					answers = append(answers, byte(r.Weight>>8), byte(r.Weight))
+					answers = append(answers, byte(r.Port>>8), byte(r.Port))
+					answers = append(answers, target...)
+					anCount++
+				}
+			}
+
+			resp := []byte{req[0], req[1], 0x81, 0x80, 0x00, 0x01, byte(anCount >> 8), byte(anCount), 0x00, 0x00, 0x00, 0x00}
+			resp = append(resp, req[12:qEnd]...)
+			resp = append(resp, answers...)
+			_, _ = pc.WriteTo(resp, addr)
+		}
+	}()
+
+	host, port, err = net.SplitHostPort(pc.LocalAddr().String())
+	if err != nil {
+		t.Fatalf("split mock SRV addr: %v", err)
+	}
+	return host, port
+}
+
+func TestLookupSRVWithPortAndOrdering(t *testing.T) {
+	ctx := context.Background()
+	h, p := startMockSRVServer(t, []*net.SRV{
+		{Target: "dc03.corp.local.", Priority: 10, Weight: 50, Port: 636},
+		{Target: "dc01.corp.local.", Priority: 0, Weight: 100, Port: 636},
+		{Target: "dc02.corp.local.", Priority: 0, Weight: 200, Port: 636},
+		{Target: "DC01.CORP.LOCAL.", Priority: 5, Weight: 10, Port: 636},
+	})
+
+	targets, used, err := lookupSRVWithPort(ctx, "ldaps", "tcp", "dc._msdcs.corp.local", []string{h}, p, false)
+	if err != nil {
+		t.Fatalf("lookupSRVWithPort failed: %v", err)
+	}
+	if used != h {
+		t.Errorf("serverUsed = %q, want %q", used, h)
+	}
+	want := []string{"dc02.corp.local", "dc01.corp.local", "dc03.corp.local"}
+	if strings.Join(targets, ",") != strings.Join(want, ",") {
+		t.Errorf("targets = %v, want %v", targets, want)
+	}
+
+	hEmpty, pEmpty := startMockSRVServer(t, nil)
+	if _, _, err := lookupSRVWithPort(ctx, "ldaps", "tcp", "dc._msdcs.corp.local", []string{hEmpty}, pEmpty, false); err == nil {
+		t.Error("expected error when no SRV records are returned")
+	}
+}
