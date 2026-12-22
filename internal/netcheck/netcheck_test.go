@@ -1,7 +1,11 @@
 package netcheck
 
 import (
+	"context"
+	"encoding/binary"
 	"errors"
+	"net"
+	"strings"
 	"testing"
 	"time"
 )
@@ -58,8 +62,24 @@ Reply from fe80::1a2b:3c4d%12: time=3ms`
 	failIPv6 := `Pinging 2001:db8::1 with 32 bytes of data:
 Request timed out.`
 	resFail6 := ParsePingOutput(failIPv6)
-	if resFail6.Alive {
-		t.Errorf("expected timed out IPv6 host to have Alive=false, got %+v", resFail6)
+	if resFail6.Alive || resFail6.HostNotFound {
+		t.Errorf("expected timed out IPv6 host to have Alive=false and HostNotFound=false, got %+v", resFail6)
+	}
+
+	notFoundEN := `Ping request could not find host missing.domain2.local. Please check the name and try again.`
+	resNotFoundEN := ParsePingOutput(notFoundEN)
+	if resNotFoundEN.Alive || !resNotFoundEN.HostNotFound || !strings.Contains(resNotFoundEN.Error, "could not find host") {
+		t.Errorf("EN host-not-found ping parse = %+v", resNotFoundEN)
+	}
+
+	notFoundPT := `A solicitação ping não pôde encontrar o host missing.domain2.local. Verifique o nome e tente novamente.`
+	resNotFoundPT := ParsePingOutput(notFoundPT)
+	if resNotFoundPT.Alive || !resNotFoundPT.HostNotFound || !strings.Contains(resNotFoundPT.Error, "encontrar o host") {
+		t.Errorf("PT host-not-found ping parse = %+v", resNotFoundPT)
+	}
+
+	if resUnreach.HostNotFound {
+		t.Errorf("expected unreachable host to have HostNotFound=false, got %+v", resUnreach)
 	}
 }
 
@@ -145,5 +165,163 @@ func TestSplitDomainUserAndResolveCredential(t *testing.T) {
 	}
 	if cred, err := ResolveCredential("", "nonexistent-domain-12345.invalid"); err != nil || cred != nil {
 		t.Errorf("expected (nil, nil) for missing auto target, got (%+v, %v)", cred, err)
+	}
+}
+
+func startMockDNSServer(t *testing.T, v4 net.IP, v6 net.IP, nxdomain bool) (host string, port string) {
+	t.Helper()
+	pc, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen mock DNS: %v", err)
+	}
+	t.Cleanup(func() { _ = pc.Close() })
+
+	go func() {
+		buf := make([]byte, 512)
+		for {
+			n, addr, rErr := pc.ReadFrom(buf)
+			if rErr != nil {
+				return
+			}
+			if n < 17 {
+				continue
+			}
+			req := buf[:n]
+			qEnd := 12
+			for qEnd < n && req[qEnd] != 0 {
+				qEnd += int(req[qEnd]) + 1
+			}
+			if qEnd+5 > n {
+				continue
+			}
+			qType := binary.BigEndian.Uint16(req[qEnd+1 : qEnd+3])
+			qEnd += 5
+
+			var resp []byte
+			resp = append(resp, req[0], req[1]) // ID
+			if nxdomain {
+				resp = append(resp, 0x81, 0x83) // QR=1, RA=1, RCODE=NXDOMAIN
+			} else {
+				resp = append(resp, 0x81, 0x80) // QR=1, RA=1, RCODE=NOERROR
+			}
+			resp = append(resp, 0x00, 0x01) // QDCOUNT=1
+
+			var answers []byte
+			var anCount uint16
+			if !nxdomain {
+				if qType == 1 && v4 != nil {
+					if ip4 := v4.To4(); ip4 != nil {
+						answers = append(answers, 0xC0, 0x0C, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00, 0x00, 0x3C, 0x00, 0x04)
+						answers = append(answers, ip4...)
+						anCount++
+					}
+				} else if qType == 28 && v6 != nil {
+					if ip16 := v6.To16(); ip16 != nil {
+						answers = append(answers, 0xC0, 0x0C, 0x00, 0x1C, 0x00, 0x01, 0x00, 0x00, 0x00, 0x3C, 0x00, 0x10)
+						answers = append(answers, ip16...)
+						anCount++
+					}
+				}
+			}
+
+			var countBytes [2]byte
+			binary.BigEndian.PutUint16(countBytes[:], anCount)
+			resp = append(resp, countBytes[:]...)   // ANCOUNT
+			resp = append(resp, 0x00, 0x00)         // NSCOUNT=0
+			resp = append(resp, 0x00, 0x00)         // ARCOUNT=0
+			resp = append(resp, req[12:qEnd]...)    // Question
+			resp = append(resp, answers...)         // Answers
+			_, _ = pc.WriteTo(resp, addr)
+		}
+	}()
+
+	host, port, err = net.SplitHostPort(pc.LocalAddr().String())
+	if err != nil {
+		t.Fatalf("split mock DNS addr: %v", err)
+	}
+	return host, port
+}
+
+func TestPickPreferredIP(t *testing.T) {
+	if got := pickPreferredIP(nil); got != "" {
+		t.Errorf("pickPreferredIP(nil) = %q, want empty", got)
+	}
+	if got := pickPreferredIP([]net.IP{net.ParseIP("2001:db8::1"), net.ParseIP("10.0.0.2"), net.ParseIP("10.0.0.3")}); got != "10.0.0.2" {
+		t.Errorf("pickPreferredIP(v6+v4s) = %q, want 10.0.0.2", got)
+	}
+	if got := pickPreferredIP([]net.IP{net.ParseIP("2001:db8::1"), net.ParseIP("2001:db8::2")}); got != "2001:db8::1" {
+		t.Errorf("pickPreferredIP(v6s) = %q, want 2001:db8::1", got)
+	}
+}
+
+func TestResolveHostWithPort(t *testing.T) {
+	ctx := context.Background()
+
+	// Single server returning both IPv4 and IPv6 should prefer IPv4.
+	h1, p1 := startMockDNSServer(t, net.ParseIP("10.20.30.40"), net.ParseIP("2001:db8::10"), false)
+	ip, used, err := resolveHostWithPort(ctx, "pc01.domain2.local", []string{h1}, p1)
+	if err != nil || ip != "10.20.30.40" || used != h1 {
+		t.Errorf("dual-stack resolve = (%q, %q, %v), want (10.20.30.40, %s, nil)", ip, used, err, h1)
+	}
+
+	// IPv6-only server should fall back to IPv6.
+	h2, p2 := startMockDNSServer(t, nil, net.ParseIP("2001:db8::20"), false)
+	ip, used, err = resolveHostWithPort(ctx, "pc02.domain2.local", []string{h2}, p2)
+	if err != nil || ip != "2001:db8::20" || used != h2 {
+		t.Errorf("ipv6-only resolve = (%q, %q, %v), want (2001:db8::20, %s, nil)", ip, used, err, h2)
+	}
+
+	// Primary returning NXDOMAIN should return an error containing the server address.
+	h3, p3 := startMockDNSServer(t, nil, nil, true)
+	if _, _, err := resolveHostWithPort(ctx, "missing.domain2.local", []string{h3}, p3); err == nil || !strings.Contains(err.Error(), h3) {
+		t.Errorf("expected NXDOMAIN error containing %s, got %v", h3, err)
+	}
+
+	// Verify sequential fallback across two distinct loopback IPs sharing the same port.
+	pc1, err1 := net.ListenPacket("udp", "127.0.0.1:0")
+	if err1 != nil {
+		t.Fatalf("listen pc1: %v", err1)
+	}
+	_, sharedPort, _ := net.SplitHostPort(pc1.LocalAddr().String())
+	_ = pc1.Close() // primary closed -> unreachable
+	if pc2, err2 := net.ListenPacket("udp", "127.0.0.2:"+sharedPort); err2 == nil {
+		defer pc2.Close()
+		go func() {
+			buf := make([]byte, 512)
+			for {
+				n, addr, rErr := pc2.ReadFrom(buf)
+				if rErr != nil {
+					return
+				}
+				if n < 17 {
+					continue
+				}
+				req := buf[:n]
+				qEnd := 12
+				for qEnd < n && req[qEnd] != 0 {
+					qEnd += int(req[qEnd]) + 1
+				}
+				if qEnd+5 > n {
+					continue
+				}
+				qType := binary.BigEndian.Uint16(req[qEnd+1 : qEnd+3])
+				qEnd += 5
+				resp := []byte{req[0], req[1], 0x81, 0x80, 0x00, 0x01}
+				if qType == 1 {
+					resp = append(resp, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00)
+					resp = append(resp, req[12:qEnd]...)
+					resp = append(resp, 0xC0, 0x0C, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00, 0x00, 0x3C, 0x00, 0x04, 10, 99, 0, 5)
+				} else {
+					resp = append(resp, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00)
+					resp = append(resp, req[12:qEnd]...)
+				}
+				_, _ = pc2.WriteTo(resp, addr)
+			}
+		}()
+
+		ip, used, err = resolveHostWithPort(ctx, "pc03.domain2.local", []string{"127.0.0.1", "127.0.0.2"}, sharedPort)
+		if err != nil || ip != "10.99.0.5" || used != "127.0.0.2" {
+			t.Errorf("secondary fallback resolve = (%q, %q, %v), want (10.99.0.5, 127.0.0.2, nil)", ip, used, err)
+		}
 	}
 }

@@ -81,14 +81,16 @@ type Model struct {
 
 	// Settings modal state
 	dom1Input       textinput.Model
+	dom1DNSInput    textinput.Model
 	dom1CredInput   textinput.Model
 	dom2Input       textinput.Model
+	dom2DNSInput    textinput.Model
 	dom2CredInput   textinput.Model
 	refreshInput    textinput.Model
 	idleInput       textinput.Model
 	autoRefreshEdit bool
 	autoStartupEdit bool
-	settingsFocus   int // 0..7
+	settingsFocus   int // 0..9
 
 	// Bulk import modal state
 	importPathInput textinput.Model
@@ -127,26 +129,42 @@ func NewModel(cfgPath string, cfg config.Config) Model {
 	d1 := textinput.New()
 	d1.Placeholder = "domain1.local"
 	d1.CharLimit = 128
+	d1.Width = 44
+
+	ddns1 := textinput.New()
+	ddns1.Placeholder = "optional DNS IPs, csv (port 53)"
+	ddns1.CharLimit = 256
+	ddns1.Width = 44
 
 	dc1 := textinput.New()
-	dc1.Placeholder = "optional cmdkey target (blank = current user / auto)"
+	dc1.Placeholder = "optional cmdkey target (blank = auto)"
 	dc1.CharLimit = 128
+	dc1.Width = 44
 
 	d2 := textinput.New()
 	d2.Placeholder = "domain2.local"
 	d2.CharLimit = 128
+	d2.Width = 44
+
+	ddns2 := textinput.New()
+	ddns2.Placeholder = "optional DNS IPs, csv (port 53)"
+	ddns2.CharLimit = 256
+	ddns2.Width = 44
 
 	dc2 := textinput.New()
-	dc2.Placeholder = "optional cmdkey target (blank = current user / auto)"
+	dc2.Placeholder = "optional cmdkey target (blank = auto)"
 	dc2.CharLimit = 128
+	dc2.Width = 44
 
 	ri := textinput.New()
 	ri.Placeholder = "30"
 	ri.CharLimit = 5
+	ri.Width = 8
 
 	ii := textinput.New()
 	ii.Placeholder = "5"
 	ii.CharLimit = 5
+	ii.Width = 8
 
 	imp := textinput.New()
 	imp.Placeholder = `C:\path\to\hosts.csv`
@@ -169,8 +187,10 @@ func NewModel(cfgPath string, cfg config.Config) Model {
 		hostInput:       hi,
 		noteInput:       ni,
 		dom1Input:       d1,
+		dom1DNSInput:    ddns1,
 		dom1CredInput:   dc1,
 		dom2Input:       d2,
+		dom2DNSInput:    ddns2,
 		dom2CredInput:   dc2,
 		refreshInput:    ri,
 		idleInput:       ii,
@@ -477,11 +497,12 @@ func (m Model) updateSubmenu(msg tea.KeyMsg, filtered []filteredItem) (tea.Model
 			if !ok {
 				return m, nil
 			}
-			fqdn := m.cfg.Hosts[idx].FQDN()
-			if err := launchRDP(fqdn); err != nil {
+			host := m.cfg.Hosts[idx]
+			target := rdpTargetForHost(host, m.states[hostKey(host)])
+			if err := launchRDP(target); err != nil {
 				return m, m.setToast("RDP failed: "+err.Error(), true)
 			}
-			return m, m.setToast("Launched RDP to "+fqdn, false)
+			return m, m.setToast("Launched RDP to "+target, false)
 		}
 
 	case submenuPing:
@@ -755,8 +776,10 @@ func (m *Model) openSettingsModal() {
 	m.mode = modeSettings
 	m.modalError = ""
 	m.dom1Input.SetValue(m.cfg.Domains[0])
+	m.dom1DNSInput.SetValue(m.cfg.DomainDNS[0])
 	m.dom1CredInput.SetValue(m.cfg.DomainCreds[0])
 	m.dom2Input.SetValue(m.cfg.Domains[1])
+	m.dom2DNSInput.SetValue(m.cfg.DomainDNS[1])
 	m.dom2CredInput.SetValue(m.cfg.DomainCreds[1])
 	m.refreshInput.SetValue(strconv.Itoa(m.cfg.Settings.RefreshIntervalSec))
 	m.idleInput.SetValue(strconv.Itoa(m.cfg.Settings.IdleThresholdMin))
@@ -773,25 +796,36 @@ func (m Model) updateSettingsMode(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	case "tab", "shift+tab":
 		if msg.String() == "shift+tab" {
-			m.settingsFocus = (m.settingsFocus + 7) % 8
+			m.settingsFocus = (m.settingsFocus + 9) % 10
 		} else {
-			m.settingsFocus = (m.settingsFocus + 1) % 8
+			m.settingsFocus = (m.settingsFocus + 1) % 10
 		}
 		m.syncSettingsFocus()
 		return m, nil
 	case " ", "left", "right":
-		if m.settingsFocus == 6 {
+		if m.settingsFocus == 8 {
 			m.autoRefreshEdit = !m.autoRefreshEdit
 			return m, nil
 		}
-		if m.settingsFocus == 7 {
+		if m.settingsFocus == 9 {
 			m.autoStartupEdit = !m.autoStartupEdit
 			return m, nil
 		}
 	case "enter":
+		m.modalError = ""
 		d1 := strings.TrimSpace(m.dom1Input.Value())
+		ddns1, errDNS1 := config.ParseDNSServers(m.dom1DNSInput.Value())
+		if errDNS1 != nil {
+			m.modalError = "Domain 1 DNS: " + errDNS1.Error()
+			return m, nil
+		}
 		dc1 := strings.TrimSpace(m.dom1CredInput.Value())
 		d2 := strings.TrimSpace(m.dom2Input.Value())
+		ddns2, errDNS2 := config.ParseDNSServers(m.dom2DNSInput.Value())
+		if errDNS2 != nil {
+			m.modalError = "Domain 2 DNS: " + errDNS2.Error()
+			return m, nil
+		}
 		dc2 := strings.TrimSpace(m.dom2CredInput.Value())
 		refSec, err1 := strconv.Atoi(strings.TrimSpace(m.refreshInput.Value()))
 		idleMin, err2 := strconv.Atoi(strings.TrimSpace(m.idleInput.Value()))
@@ -805,8 +839,10 @@ func (m Model) updateSettingsMode(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 
 		m.cfg.Domains[0] = d1
+		m.cfg.DomainDNS[0] = strings.Join(ddns1, ", ")
 		m.cfg.DomainCreds[0] = dc1
 		m.cfg.Domains[1] = d2
+		m.cfg.DomainDNS[1] = strings.Join(ddns2, ", ")
 		m.cfg.DomainCreds[1] = dc2
 		m.cfg.Settings.RefreshIntervalSec = refSec
 		m.cfg.Settings.IdleThresholdMin = idleMin
@@ -826,14 +862,18 @@ func (m Model) updateSettingsMode(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case 0:
 		m.dom1Input, cmd = m.dom1Input.Update(msg)
 	case 1:
-		m.dom1CredInput, cmd = m.dom1CredInput.Update(msg)
+		m.dom1DNSInput, cmd = m.dom1DNSInput.Update(msg)
 	case 2:
-		m.dom2Input, cmd = m.dom2Input.Update(msg)
+		m.dom1CredInput, cmd = m.dom1CredInput.Update(msg)
 	case 3:
-		m.dom2CredInput, cmd = m.dom2CredInput.Update(msg)
+		m.dom2Input, cmd = m.dom2Input.Update(msg)
 	case 4:
-		m.refreshInput, cmd = m.refreshInput.Update(msg)
+		m.dom2DNSInput, cmd = m.dom2DNSInput.Update(msg)
 	case 5:
+		m.dom2CredInput, cmd = m.dom2CredInput.Update(msg)
+	case 6:
+		m.refreshInput, cmd = m.refreshInput.Update(msg)
+	case 7:
 		m.idleInput, cmd = m.idleInput.Update(msg)
 	}
 	return m, cmd
@@ -841,8 +881,10 @@ func (m Model) updateSettingsMode(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 
 func (m *Model) syncSettingsFocus() {
 	m.dom1Input.Blur()
+	m.dom1DNSInput.Blur()
 	m.dom1CredInput.Blur()
 	m.dom2Input.Blur()
+	m.dom2DNSInput.Blur()
 	m.dom2CredInput.Blur()
 	m.refreshInput.Blur()
 	m.idleInput.Blur()
@@ -850,14 +892,18 @@ func (m *Model) syncSettingsFocus() {
 	case 0:
 		m.dom1Input.Focus()
 	case 1:
-		m.dom1CredInput.Focus()
+		m.dom1DNSInput.Focus()
 	case 2:
-		m.dom2Input.Focus()
+		m.dom1CredInput.Focus()
 	case 3:
-		m.dom2CredInput.Focus()
+		m.dom2Input.Focus()
 	case 4:
-		m.refreshInput.Focus()
+		m.dom2DNSInput.Focus()
 	case 5:
+		m.dom2CredInput.Focus()
+	case 6:
+		m.refreshInput.Focus()
+	case 7:
 		m.idleInput.Focus()
 	}
 }

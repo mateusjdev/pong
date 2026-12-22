@@ -73,6 +73,17 @@ func TestViewDetailPaneFixedHeight(t *testing.T) {
 			wantText: "No users logged in.",
 		},
 		{
+			name:  "dns_error",
+			hosts: []config.HostEntry{host},
+			state: netcheck.HostState{
+				Host:     host,
+				Status:   netcheck.StatusError,
+				DNSUsed:  "system (fallback)",
+				DNSError: "custom DNS [10.0.0.2]: timeout; system DNS: could not find host",
+			},
+			wantText: "DNS Error:",
+		},
+		{
 			name:  "error",
 			hosts: []config.HostEntry{host},
 			state: netcheck.HostState{
@@ -298,6 +309,58 @@ func TestViewMainLineCount(t *testing.T) {
 		if got := len(strings.Split(empty.View(), "\n")); got != height {
 			t.Errorf("height=%d empty hosts: got %d lines, want %d", height, got, height)
 		}
+	}
+}
+
+func TestViewTableAndDetailDNSIndicators(t *testing.T) {
+	host := config.HostEntry{Hostname: "pc01", Domain: "domain2.local"}
+	states := map[string]netcheck.HostState{
+		hostKey(host): {
+			Host:     host,
+			Status:   netcheck.StatusError,
+			DNSUsed:  "10.2.0.1",
+			DNSError: "could not find host pc01.domain2.local",
+		},
+	}
+	m := makeTestModel(120, 30, []config.HostEntry{host}, states)
+	filtered := m.filteredHosts()
+
+	table := m.viewTable(filtered)
+	if !strings.Contains(table, "(dns err)") {
+		t.Errorf("expected table to contain (dns err), got:\n%s", table)
+	}
+
+	detail := m.viewDetailPane(filtered)
+	if !strings.Contains(detail, "DNS: 10.2.0.1") || !strings.Contains(detail, "DNS Error: could not find host pc01.domain2.local") {
+		t.Errorf("expected detail pane to contain DNS info and DNS Error, got:\n%s", detail)
+	}
+}
+
+func TestViewSettingsModalCompactHeightAndDNSFields(t *testing.T) {
+	m := makeTestModel(80, 24, nil, nil)
+	m.openSettingsModal()
+	rendered := m.viewSettingsModal()
+	lines := strings.Split(rendered, "\n")
+	if len(lines) > 24 {
+		t.Errorf("settings modal height %d > 24:\n%s", len(lines), rendered)
+	}
+	for i, line := range lines {
+		if w := lipgloss.Width(line); w > 80 {
+			t.Errorf("settings modal line %d width %d > 80: %q", i, w, line)
+		}
+	}
+	if !strings.Contains(rendered, "Domain 1 DNS (IPs):") || !strings.Contains(rendered, "Domain 2 DNS (IPs):") {
+		t.Errorf("settings modal missing DNS fields:\n%s", rendered)
+	}
+
+	m.modalError = "Domain 1 DNS: invalid DNS server IP \"bad.host\""
+	renderedErr := m.viewSettingsModal()
+	errLines := strings.Split(renderedErr, "\n")
+	if len(errLines) > 24 {
+		t.Errorf("settings modal with error height %d > 24:\n%s", len(errLines), renderedErr)
+	}
+	if !strings.Contains(renderedErr, "invalid DNS server IP") {
+		t.Errorf("settings modal missing error message:\n%s", renderedErr)
 	}
 }
 

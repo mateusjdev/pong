@@ -12,10 +12,11 @@ import (
 
 // PingResult holds the outcome of a ping check.
 type PingResult struct {
-	Alive   bool
-	IP      string
-	Latency time.Duration
-	Error   string
+	Alive        bool
+	HostNotFound bool
+	IP           string
+	Latency      time.Duration
+	Error        string
 }
 
 var (
@@ -74,6 +75,13 @@ func ParsePingOutput(out string) PingResult {
 				}
 			}
 		}
+		return res
+	}
+
+	lower := strings.ToLower(out)
+	if strings.Contains(lower, "could not find host") || strings.Contains(lower, "encontrar o host") {
+		res.HostNotFound = true
+		res.Error = compactError(out)
 	}
 
 	return res

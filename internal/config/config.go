@@ -3,6 +3,7 @@ package config
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -18,6 +19,43 @@ func IsIPv6Literal(s string) bool {
 	}
 	addr, err := netip.ParseAddr(s)
 	return err == nil && addr.Is6()
+}
+
+// IsIPLiteral reports whether s is a valid IPv4 or IPv6 address literal
+// (with optional surrounding brackets for IPv6 and/or link-local zone ID).
+func IsIPLiteral(s string) bool {
+	s = strings.TrimSpace(s)
+	if strings.HasPrefix(s, "[") && strings.HasSuffix(s, "]") {
+		inner := s[1 : len(s)-1]
+		addr, err := netip.ParseAddr(inner)
+		return err == nil && addr.Is6()
+	}
+	_, err := netip.ParseAddr(s)
+	return err == nil
+}
+
+// ParseDNSServers parses a comma-separated list of IPv4/IPv6 DNS server addresses.
+// Ports and hostnames are rejected because DNS queries always use port 53.
+func ParseDNSServers(raw string) ([]string, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return nil, nil
+	}
+
+	parts := strings.Split(raw, ",")
+	servers := make([]string, 0, len(parts))
+	for _, part := range parts {
+		tok := strings.TrimSpace(part)
+		if tok == "" {
+			return nil, errors.New("empty DNS server entry")
+		}
+		addr, err := netip.ParseAddr(tok)
+		if err != nil {
+			return nil, fmt.Errorf("invalid DNS server IP %q", tok)
+		}
+		servers = append(servers, addr.String())
+	}
+	return servers, nil
 }
 
 // HostEntry represents a managed computer in Active Directory.
@@ -63,6 +101,7 @@ type Settings struct {
 type Config struct {
 	Domains     [2]string   `json:"domains"`
 	DomainCreds [2]string   `json:"domain_creds,omitempty"`
+	DomainDNS   [2]string   `json:"domain_dns,omitempty"`
 	Settings    Settings    `json:"settings"`
 	Hosts       []HostEntry `json:"hosts"`
 }
@@ -80,6 +119,25 @@ func (c Config) ExplicitCredTarget(h HostEntry) string {
 		}
 	}
 	return ""
+}
+
+// RawDomainDNS returns the raw comma-separated DNS string configured for the host's domain.
+func (c Config) RawDomainDNS(h HostEntry) string {
+	dom := strings.TrimSpace(h.Domain)
+	if dom == "" {
+		return ""
+	}
+	for i, d := range c.Domains {
+		if strings.EqualFold(strings.TrimSpace(d), dom) {
+			return strings.TrimSpace(c.DomainDNS[i])
+		}
+	}
+	return ""
+}
+
+// DNSServers parses and returns the configured DNS server IPs for the host's domain.
+func (c Config) DNSServers(h HostEntry) ([]string, error) {
+	return ParseDNSServers(c.RawDomainDNS(h))
 }
 
 // DefaultConfig returns a Config with sensible defaults.

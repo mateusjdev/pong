@@ -11,6 +11,7 @@ import (
 	"github.com/atotto/clipboard"
 
 	"mateusjdev/pong/internal/config"
+	"mateusjdev/pong/internal/netcheck"
 )
 
 // formatRDPTarget formats a target host or IP for mstsc /v:<target>.
@@ -27,6 +28,15 @@ func formatRDPTarget(target string) string {
 		return "[" + target + "]"
 	}
 	return target
+}
+
+// rdpTargetForHost returns the resolved IP when the host was resolved via custom
+// domain DNS, otherwise it returns the host's FQDN.
+func rdpTargetForHost(host config.HostEntry, st netcheck.HostState) string {
+	if st.ResolvedByCustomDNS && st.Ping.IP != "" {
+		return st.Ping.IP
+	}
+	return host.FQDN()
 }
 
 // launchRDP starts mstsc.exe for the given target host.

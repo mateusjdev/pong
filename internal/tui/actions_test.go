@@ -3,7 +3,13 @@ package tui
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+
+	tea "github.com/charmbracelet/bubbletea"
+
+	"mateusjdev/pong/internal/config"
+	"mateusjdev/pong/internal/netcheck"
 )
 
 func TestImportHostsFromFile(t *testing.T) {
@@ -71,5 +77,80 @@ func TestFormatRDPTarget(t *testing.T) {
 		if got := formatRDPTarget(tc.in); got != tc.want {
 			t.Errorf("formatRDPTarget(%q) = %q, want %q", tc.in, got, tc.want)
 		}
+	}
+}
+
+func TestRDPTargetForHost(t *testing.T) {
+	host := config.HostEntry{Hostname: "pc01", Domain: "domain2.local"}
+	cases := []struct {
+		name string
+		st   netcheck.HostState
+		want string
+	}{
+		{
+			name: "custom_dns_with_ip",
+			st:   netcheck.HostState{ResolvedByCustomDNS: true, Ping: netcheck.PingResult{IP: "10.20.30.40"}},
+			want: "10.20.30.40",
+		},
+		{
+			name: "system_dns_with_ip",
+			st:   netcheck.HostState{ResolvedByCustomDNS: false, Ping: netcheck.PingResult{IP: "10.20.30.40"}},
+			want: "pc01.domain2.local",
+		},
+		{
+			name: "custom_dns_without_ip",
+			st:   netcheck.HostState{ResolvedByCustomDNS: true},
+			want: "pc01.domain2.local",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := rdpTargetForHost(host, tc.st); got != tc.want {
+				t.Errorf("rdpTargetForHost() = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestUpdateSettingsModeDNSValidationAndSave(t *testing.T) {
+	cfgPath := filepath.Join(t.TempDir(), "config.json")
+	cfg := config.DefaultConfig()
+	m := NewModel(cfgPath, cfg)
+	m.openSettingsModal()
+
+	// Reject hostname in DNS field.
+	m.dom1DNSInput.SetValue("dc01.domain1.local")
+	updated, _ := m.updateSettingsMode(tea.KeyMsg{Type: tea.KeyEnter})
+	um := updated.(Model)
+	if um.mode != modeSettings || !strings.Contains(um.modalError, "Domain 1 DNS:") {
+		t.Fatalf("expected settings error for invalid DNS hostname, got mode=%v err=%q", um.mode, um.modalError)
+	}
+
+	// Reject explicit port in DNS field.
+	um.dom1DNSInput.SetValue("10.10.0.1:53")
+	updated, _ = um.updateSettingsMode(tea.KeyMsg{Type: tea.KeyEnter})
+	um = updated.(Model)
+	if um.mode != modeSettings || !strings.Contains(um.modalError, "Domain 1 DNS:") {
+		t.Fatalf("expected settings error for DNS with port, got mode=%v err=%q", um.mode, um.modalError)
+	}
+
+	// Accept valid comma-separated IPv4/IPv6 addresses and normalize formatting.
+	um.dom1DNSInput.SetValue(" 10.10.0.1 ,  10.10.0.2 ")
+	um.dom2DNSInput.SetValue("fd00::01")
+	updated, _ = um.updateSettingsMode(tea.KeyMsg{Type: tea.KeyEnter})
+	um = updated.(Model)
+	if um.mode != modeList || um.modalError != "" {
+		t.Fatalf("expected settings save to succeed, got mode=%v err=%q", um.mode, um.modalError)
+	}
+	if um.cfg.DomainDNS[0] != "10.10.0.1, 10.10.0.2" || um.cfg.DomainDNS[1] != "fd00::1" {
+		t.Fatalf("DomainDNS = %v, want [\"10.10.0.1, 10.10.0.2\" \"fd00::1\"]", um.cfg.DomainDNS)
+	}
+
+	loaded, err := config.Load(cfgPath)
+	if err != nil {
+		t.Fatalf("Load saved config: %v", err)
+	}
+	if loaded.DomainDNS != um.cfg.DomainDNS {
+		t.Fatalf("persisted DomainDNS = %v, want %v", loaded.DomainDNS, um.cfg.DomainDNS)
 	}
 }

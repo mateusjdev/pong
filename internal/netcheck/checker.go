@@ -2,6 +2,8 @@ package netcheck
 
 import (
 	"context"
+	"fmt"
+	"strings"
 	"sync"
 	"time"
 
@@ -25,26 +27,72 @@ const (
 
 // HostState holds the latest check results for a configured host.
 type HostState struct {
-	Host           config.HostEntry
-	Status         HostStatus
-	Ping           PingResult
-	Sessions       []UserSession
-	PrimarySession *UserSession
-	QueryError     string
-	CredUsed       string
-	LastChecked    time.Time
+	Host                config.HostEntry
+	Status              HostStatus
+	Ping                PingResult
+	Sessions            []UserSession
+	PrimarySession      *UserSession
+	QueryError          string
+	DNSError            string
+	DNSUsed             string
+	ResolvedByCustomDNS bool
+	CredUsed            string
+	LastChecked         time.Time
 }
 
 // CheckHost pings the host and, if awake, queries logged-in user sessions.
 func CheckHost(ctx context.Context, cfg config.Config, host config.HostEntry) HostState {
 	fqdn := host.FQDN()
-	pingRes := PingHost(ctx, fqdn)
-
 	state := HostState{
 		Host:        host,
-		Ping:        pingRes,
 		LastChecked: time.Now(),
 	}
+
+	var pingRes PingResult
+	if config.IsIPLiteral(fqdn) {
+		pingRes = PingHost(ctx, fqdn)
+	} else {
+		dnsServers, dnsCfgErr := cfg.DNSServers(host)
+		if dnsCfgErr != nil {
+			state.DNSError = "invalid domain DNS config: " + dnsCfgErr.Error()
+			state.Status = StatusError
+			return state
+		}
+
+		if len(dnsServers) > 0 {
+			resolvedIP, serverUsed, resolveErr := ResolveHost(ctx, fqdn, dnsServers)
+			if resolveErr == nil {
+				state.DNSUsed = serverUsed
+				state.ResolvedByCustomDNS = true
+				pingRes = PingHost(ctx, resolvedIP)
+				if pingRes.IP == "" {
+					pingRes.IP = resolvedIP
+				}
+			} else {
+				// All configured domain DNS servers failed; fall back to system DNS.
+				pingRes = PingHost(ctx, fqdn)
+				state.DNSUsed = "system (fallback)"
+				state.ResolvedByCustomDNS = false
+				if pingRes.HostNotFound {
+					state.Ping = pingRes
+					state.DNSError = fmt.Sprintf("custom DNS [%s]: %s; system DNS: %s", strings.Join(dnsServers, ", "), resolveErr.Error(), pingRes.Error)
+					state.Status = StatusError
+					return state
+				}
+			}
+		} else {
+			pingRes = PingHost(ctx, fqdn)
+			state.DNSUsed = "system"
+			if pingRes.HostNotFound {
+				state.Ping = pingRes
+				state.DNSError = pingRes.Error
+				state.Status = StatusError
+				return state
+			}
+		}
+	}
+
+	state.Ping = pingRes
 
 	if !pingRes.Alive {
 		state.Status = StatusOffline
@@ -64,13 +112,14 @@ func CheckHost(ctx context.Context, cfg config.Config, host config.HostEntry) Ho
 		return state
 	}
 	queryTarget := fqdn
-	if cred != nil && pingRes.IP != "" {
+	if cred != nil {
+		state.CredUsed = cred.Target
+	}
+	if (cred != nil || state.ResolvedByCustomDNS) && pingRes.IP != "" {
 		// Use IP when authenticating across untrusted domains so RPC uses NTLM over IPC$
-		// instead of failing Kerberos with error 1825 (0x721).
+		// instead of failing Kerberos with error 1825 (0x721), and when resolved via custom DNS
+		// because the local OS DNS cannot resolve the remote hostname.
 		queryTarget = pingRes.IP
-		state.CredUsed = cred.Target
-	} else if cred != nil {
-		state.CredUsed = cred.Target
 	}
 
 	sessions, qErr := QueryUser(ctx, queryTarget, cred)

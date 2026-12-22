@@ -271,7 +271,11 @@ func (m Model) viewTable(filtered []filteredItem) string {
 		} else if st.Status == netcheck.StatusOnline {
 			userStr = "(ping only)"
 		} else if st.Status == netcheck.StatusError {
-			userStr = "(rpc err)"
+			if st.DNSError != "" {
+				userStr = "(dns err)"
+			} else {
+				userStr = "(rpc err)"
+			}
 		}
 
 		statusPlain := string(st.Status)
@@ -329,16 +333,24 @@ func (m Model) viewDetailPane(filtered []filteredItem) string {
 			credStr = st.CredUsed
 		}
 
+		dnsPart := ""
+		if st.DNSUsed != "" {
+			dnsPart = "   DNS: " + st.DNSUsed
+		}
+
 		lines = append(lines, fmt.Sprintf(
-			"Selected: %s   IP: %s   Status: %s   Cred: %s   Checked: %s",
+			"Selected: %s   IP: %s   Status: %s%s   Cred: %s   Checked: %s",
 			lipgloss.NewStyle().Bold(true).Render(st.Host.FQDN()),
 			ipStr,
 			statusBadge(st.Status),
+			dnsPart,
 			credStr,
 			checkedStr,
 		))
 
-		if st.QueryError != "" {
+		if st.DNSError != "" {
+			lines = append(lines, errorTextStyle.Render("DNS Error: "+st.DNSError))
+		} else if st.QueryError != "" {
 			lines = append(lines, errorTextStyle.Render("Query Error: "+st.QueryError))
 		} else if len(st.Sessions) == 0 {
 			if st.Ping.Alive {
@@ -456,13 +468,21 @@ func (m Model) viewDeleteModal() string {
 }
 
 func (m Model) viewSettingsModal() string {
+	fieldLabel := func(text string, focusIdx int) string {
+		padded := fmt.Sprintf("%-22s", text)
+		if m.settingsFocus == focusIdx {
+			return lipgloss.NewStyle().Foreground(colorSecondary).Bold(true).Render(padded)
+		}
+		return padded
+	}
+
 	autoLabel := "Auto-Refresh: "
 	autoVal := "[ OFF ]"
 	if m.autoRefreshEdit {
 		autoVal = lipgloss.NewStyle().Foreground(colorGreen).Bold(true).Render("[ ON ]")
 	}
-	if m.settingsFocus == 6 {
-		autoLabel = lipgloss.NewStyle().Foreground(colorSecondary).Bold(true).Render("Auto-Refresh (Space):")
+	if m.settingsFocus == 8 {
+		autoLabel = lipgloss.NewStyle().Foreground(colorSecondary).Bold(true).Render("Auto-Refresh (Space): ")
 	}
 
 	startupLabel := "Auto-Ping on Startup: "
@@ -470,27 +490,28 @@ func (m Model) viewSettingsModal() string {
 	if m.autoStartupEdit {
 		startupVal = lipgloss.NewStyle().Foreground(colorGreen).Bold(true).Render("[ ON ]")
 	}
-	if m.settingsFocus == 7 {
-		startupLabel = lipgloss.NewStyle().Foreground(colorSecondary).Bold(true).Render("Auto-Ping on Startup (Space):")
+	if m.settingsFocus == 9 {
+		startupLabel = lipgloss.NewStyle().Foreground(colorSecondary).Bold(true).Render("Auto-Ping (Space): ")
 	}
 
 	var b strings.Builder
 	b.WriteString(lipgloss.NewStyle().Bold(true).Foreground(colorSecondary).Render("Settings") + "\n\n")
-	b.WriteString("Domain 1 Suffix:\n" + m.dom1Input.View() + "\n")
-	b.WriteString("Domain 1 Cred Manager Target (optional):\n" + m.dom1CredInput.View() + "\n\n")
-	b.WriteString("Domain 2 Suffix:\n" + m.dom2Input.View() + "\n")
-	b.WriteString("Domain 2 Cred Manager Target (optional):\n" + m.dom2CredInput.View() + "\n\n")
-	b.WriteString("Refresh Interval (seconds):\n" + m.refreshInput.View() + "\n")
-	b.WriteString("Idle Threshold (minutes):\n" + m.idleInput.View() + "\n\n")
-	b.WriteString(autoLabel + " " + autoVal + "\n")
-	b.WriteString(startupLabel + " " + startupVal + "\n")
+	b.WriteString(fieldLabel("Domain 1 Suffix:", 0) + m.dom1Input.View() + "\n")
+	b.WriteString(fieldLabel("Domain 1 DNS (IPs):", 1) + m.dom1DNSInput.View() + "\n")
+	b.WriteString(fieldLabel("Domain 1 Cred Target:", 2) + m.dom1CredInput.View() + "\n\n")
+	b.WriteString(fieldLabel("Domain 2 Suffix:", 3) + m.dom2Input.View() + "\n")
+	b.WriteString(fieldLabel("Domain 2 DNS (IPs):", 4) + m.dom2DNSInput.View() + "\n")
+	b.WriteString(fieldLabel("Domain 2 Cred Target:", 5) + m.dom2CredInput.View() + "\n\n")
+	b.WriteString(fieldLabel("Refresh Interval (s):", 6) + m.refreshInput.View() + "\n")
+	b.WriteString(fieldLabel("Idle Threshold (min):", 7) + m.idleInput.View() + "\n\n")
+	b.WriteString(autoLabel + autoVal + "   " + startupLabel + startupVal + "\n")
 	if m.modalError != "" {
-		b.WriteString("\n" + errorTextStyle.Render(m.modalError))
+		b.WriteString(clampLine(errorTextStyle.Render(m.modalError), 72) + "\n")
 	}
-	b.WriteString("\n" + mutedStyle.Render("Tip: Create targets in Windows with `cmdkey /add:<target> /user:DOM\\user /pass`"))
-	b.WriteString("\n" + mutedStyle.Render("Tab: Next field  |  Enter: Save  |  Esc: Cancel"))
+	b.WriteString(mutedStyle.Render("Tip: DNS uses port 53 (csv)  |  Creds: cmdkey /add:<target> /user:D\\u") + "\n")
+	b.WriteString(mutedStyle.Render("Tab: Next field  |  Enter: Save  |  Esc: Cancel"))
 
-	return modalStyle.Width(72).Render(b.String())
+	return modalStyle.Width(76).Render(b.String())
 }
 
 func (m Model) viewImportModal() string {
